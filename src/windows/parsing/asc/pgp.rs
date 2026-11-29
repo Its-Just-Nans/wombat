@@ -684,7 +684,7 @@ impl PublicKeyPacket {
 
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
-pub(crate) struct PublicKeyEncyptedSessionKey {
+pub(crate) struct PublicKeyEncryptedSessionKey {
     version: u8,
     recipient_field_length: Option<u8>,
     recipient_key_version: Option<u8>,
@@ -695,7 +695,7 @@ pub(crate) struct PublicKeyEncyptedSessionKey {
     key_id: Option<[u8; 8]>,
 }
 
-impl PublicKeyEncyptedSessionKey {
+impl PublicKeyEncryptedSessionKey {
     /// try to parse
     fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
         let version = stream.octet().ok_or("Cannot get version")?;
@@ -744,8 +744,42 @@ impl PublicKeyEncyptedSessionKey {
         }
     }
 
+    /// show ui
     fn ui(&self, ui: &mut egui::Ui) {
-        ui.label("TODO SESSION");
+        ui.label(format!("Version: {}", self.version));
+        if self.version == 6 {
+            if let Some(len) = self.recipient_field_length {
+                ui.label(format!("Recipient Field length {len}"));
+            }
+            if let Some(len) = self.recipient_key_version {
+                ui.label(format!("Recipient Field length {len}"));
+            }
+            if let Some(len) = self.recipient_key_fingerprint {
+                ui.label(format!("Recipient Field length {len}"));
+            }
+            if let Some(ano) = self.recipient_anonymous {
+                ui.label(if ano {
+                    "Anonymous: true"
+                } else {
+                    "Anonymous: false"
+                });
+            }
+            ui.label(format!(
+                "Public Key algorithm: {:02x}",
+                self.public_key_algorithm
+            )); // TODO
+            // name
+            ui.label("Encrypted Session key: ");
+        } else if self.version == 3 {
+            if let Some(key) = self.key_id {
+                ui.label(format!("Key Id: {:x?}", key));
+            }
+            ui.label(format!(
+                "Public Key algorithm: {:02x}",
+                self.public_key_algorithm
+            )); // TODO name
+            ui.label("Encrypted Session key: ");
+        }
     }
 }
 
@@ -753,7 +787,7 @@ impl PublicKeyEncyptedSessionKey {
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) enum InnerPacket {
     ReservedReally,
-    PublicKeyEncryptedSessionKeyPacket((StartPosition, PublicKeyEncyptedSessionKey)),
+    PublicKeyEncryptedSessionKeyPacket((StartPosition, PublicKeyEncryptedSessionKey)),
     SignaturePacket,
     SymmetricKeyEncryptedSessionKeyPacket,
     OnePassSignaturePacket,
@@ -783,7 +817,7 @@ impl InnerPacket {
             0 => Self::ReservedReally,
             1 => Self::PublicKeyEncryptedSessionKeyPacket((
                 start_pos,
-                PublicKeyEncyptedSessionKey::try_parse(stream)?,
+                PublicKeyEncryptedSessionKey::try_parse(stream)?,
             )),
             2 => Self::SignaturePacket,
             3 => Self::SymmetricKeyEncryptedSessionKeyPacket,
