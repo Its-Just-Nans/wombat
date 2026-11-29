@@ -4,10 +4,10 @@ use std::ops::RangeInclusive;
 
 use bladvak::{
     ErrorManager,
-    eframe::egui::{self},
+    eframe::egui::{self, Id, collapsing_header::CollapsingState},
 };
 
-use crate::document::Document;
+use crate::{document::Document, windows::parsing::asc::pgp::PublicKey::ReservedAeDH};
 
 /// PGP Raw data
 #[derive(Debug)]
@@ -37,7 +37,7 @@ impl PgpRawData {
         _error_manager: &mut ErrorManager,
     ) -> (Option<RangeInclusive<usize>>, Option<Document>) {
         let mut new_range = None;
-        for p in &self.inner {
+        for (idx, p) in self.inner.iter().enumerate() {
             let Packet {
                 start,
                 end,
@@ -46,29 +46,36 @@ impl PgpRawData {
                 length_size,
                 inner,
             } = p;
-            ui.horizontal(|ui| {
+            CollapsingState::load_with_default_open(
+                ui.ctx(),
+                Id::unique(("details packet", idx)),
+                false,
+            )
+            .show_header(ui, |ui| {
                 ui.label(inner.name());
                 if ui.button("Show").clicked() {
                     new_range = Some(*start..=*end);
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.label(format!("Tag: {tag}"));
-                if ui.button("Show").clicked() {
-                    new_range = Some(*start..=*start);
+            })
+            .body(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Tag: {tag}"));
+                    if ui.button("Show").clicked() {
+                        new_range = Some(*start..=*start);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(format!("Length: {length}"));
+                    if ui.button("Show").clicked() {
+                        let rstart = start.saturating_add(1);
+                        let end = start.saturating_add(*length_size);
+                        new_range = Some(rstart..=end);
+                    }
+                });
+                if let Some(r) = inner.ui(ui) {
+                    new_range = Some(r);
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(format!("Length: {length}"));
-                if ui.button("Show").clicked() {
-                    let rstart = start.saturating_add(1);
-                    let end = start.saturating_add(*length_size);
-                    new_range = Some(rstart..=end);
-                }
-            });
-            if let Some(r) = inner.ui(ui) {
-                new_range = Some(r);
-            };
             ui.label(format!("{p:?}"));
             ui.separator();
         }
@@ -429,36 +436,7 @@ macro_rules! lookup_fn {
     };
 }
 
-lookup_fn!(public_key_algorithm_to_text, u8, {
-    0 => "Reserved",
-    1 => "RSA (Encrypt or Sign)",
-    2 => "RSA Encrypt-Only",
-    3 => "RSA Sign-Only",
-    16 => "Elgamal (Encrypt-Only)",
-    17 => "DSA (Digital Signature Algorithm)",
-    18 => "ECDH public key algorithm",
-    19 => "ECDSA public key algorithm",
-    20 => "Reserved (formerly Elgamal Encrypt or Sign)",
-    21 => "Reserved for Diffie-Hellman (X9.42, as defined for IETF/S-MIME)",
-    22 => "EdDSALegacy (deprecated)",
-    23 => "Reserved (AEDH)",
-    24 => "Reserved (AEDSA)",
-    25 => "X25519",
-    26 => "X448",
-    27 => "Ed25519",
-    28 => "Ed448",
-    100 => "Private or Experimental Use",
-    101 => "Private or Experimental Use",
-    102 => "Private or Experimental Use",
-    103 => "Private or Experimental Use",
-    104 => "Private or Experimental Use",
-    105 => "Private or Experimental Use",
-    106 => "Private or Experimental Use",
-    107 => "Private or Experimental Use",
-    108 => "Private or Experimental Use",
-    109 => "Private or Experimental Use",
-    110 => "Private or Experimental Use",
-});
+lookup_fn!(public_key_algorithm_to_text, u8, {});
 
 lookup_fn!(symmetric_key_algorithm_to_text, u8, {
     0 => "Plaintext or unencrypted data",
@@ -752,8 +730,56 @@ lookup_fn!(revocation_reason_to_text, u8, {
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) struct RsaKey {
-    n: StartPosition,
-    e: StartPosition,
+    n: (StartPosition, usize),
+    e: (StartPosition, usize),
+}
+
+impl RsaKey {
+    fn try_parse(s: &mut Stream<'_>) -> Result<Self, &'static str> {
+        let n_pos = s.pos;
+        let n_size = s.uint16().ok_or("Cannot")?;
+        let n_size = ((n_size + 7) as f32 / 8.0).floor() as usize;
+        let n = s.hex(n_size).ok_or("Cannot")?;
+        let e_pos = s.pos;
+        let e_size = s.uint16().ok_or("Cannot")?;
+        let e_size = ((e_size + 7) as f32 / 8.0).floor() as usize;
+        let e = s.hex(n_size).ok_or("Cannot")?;
+        Ok(Self {
+            n: (n_pos, n_size),
+            e: (e_pos, e_size),
+        })
+    }
+
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
+        ui.horizontal(|ui| {
+            ui.label("n");
+            if ui.button("Show length").clicked() {
+                let start = self.n.0;
+                let end = start + 1;
+                range = Some(start..=end);
+            }
+            if ui.button("Show").clicked() {
+                let start = self.n.0 + 2;
+                let end = start + self.n.1.saturating_sub(1);
+                range = Some(start..=end);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("e");
+            if ui.button("Show length").clicked() {
+                let start = self.e.0;
+                let end = start + 1;
+                range = Some(start..=end);
+            }
+            if ui.button("Show").clicked() {
+                let start = self.e.0 + 2;
+                let end = start + self.e.1.saturating_sub(1);
+                range = Some(start..=end);
+            }
+        });
+        range
+    }
 }
 
 #[derive(Debug)]
@@ -781,12 +807,12 @@ pub(crate) enum PublicKey {
 
 impl PublicKey {
     /// parse
-    fn parse_from_tag(buffer: &mut Stream<'_>, tag: u8) -> Self {
-        match tag {
+    fn parse_from_tag(buffer: &mut Stream<'_>, tag: u8) -> Result<Self, &'static str> {
+        let res = match tag {
             0 => Self::Reserved,
-            1 => Self::RsaEncryptOrSign(RsaKey { n: 0, e: 0 }),
-            2 => Self::RsaEncryptOnly(RsaKey { n: 0, e: 0 }),
-            3 => Self::RsaSignOnly(RsaKey { n: 0, e: 0 }),
+            1 => Self::RsaEncryptOrSign(RsaKey::try_parse(buffer)?),
+            2 => Self::RsaEncryptOnly(RsaKey::try_parse(buffer)?),
+            3 => Self::RsaSignOnly(RsaKey::try_parse(buffer)?),
             16 => Self::ElGamal((0, 0, 0)),
             17 => Self::Dsa,
             18 => Self::Ecdh,
@@ -801,14 +827,41 @@ impl PublicKey {
             27 => Self::Ed25519,
             28 => Self::Ed448,
             _ => Self::Unknown(tag),
+        };
+        Ok(res)
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Reserved => "Reserved",
+            Self::RsaEncryptOrSign(_) => "RSA (Encrypt or Sign)",
+            Self::RsaEncryptOnly(_) => "RSA Encrypt-Only",
+            Self::RsaSignOnly(_) => "RSA Sign-Only",
+            Self::ElGamal(_) => "Elgamal (Encrypt-Only)",
+            Self::Dsa => "DSA (Digital Signature Algorithm)",
+            Self::Ecdh => "ECDH public key algorithm",
+            Self::Ecdsa => "ECDSA public key algorithm",
+            Self::ReservedElGamal => "Reserved (formerly Elgamal Encrypt or Sign)",
+            Self::ReservedDiffieHellman => {
+                "Reserved for Diffie-Hellman (X9.42, as defined for IETF/S-MIME)"
+            }
+            Self::EdDsaLegacy => "EdDSALegacy (deprecated)",
+            Self::ReservedAeDH => "Reserved (AEDH)",
+            Self::ReservedAeDSA => "Reserved (AEDSA)",
+            Self::X25519 => "X25519",
+            Self::X448 => "X448",
+            Self::Ed25519 => "Ed25519",
+            Self::Ed448 => "Ed448",
+            Self::Unknown(_) => "Private or Experimental Use",
         }
     }
 
     /// Show ui
-    fn ui(&self, ui: &mut egui::Ui) {
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        ui.label(self.name());
         match self {
             Self::RsaEncryptOrSign(d) | Self::RsaEncryptOnly(d) | Self::RsaSignOnly(d) => {
-                ui.label(format!("{:?}", d));
+                return d.ui(ui);
             }
             Self::ElGamal(d) => {
                 ui.label(format!("{:?}", d));
@@ -817,6 +870,7 @@ impl PublicKey {
                 ui.label("TODO");
             }
         }
+        None
     }
 }
 
@@ -877,7 +931,7 @@ impl InnerPacket {
                     let valid_days = if version == 3 { stream.uint16() } else { None };
                     let algorithm = stream.octet().ok_or("Cannot get algo")?;
                     let octet_count = if version == 6 { stream.uint32() } else { None };
-                    let key = PublicKey::parse_from_tag(stream, algorithm);
+                    let key = PublicKey::parse_from_tag(stream, algorithm)?;
                     let public_key_packet = PublicKeyPacket {
                         version,
                         created_at,
@@ -966,8 +1020,10 @@ impl InnerPacket {
                     if let Some(oc) = octet_count {
                         ui.label(format!("Octed count: {oc:?}"));
                     }
-                    key.ui(ui);
                 });
+                if let Some(r) = key.ui(ui) {
+                    range = Some(r);
+                }
             }
             Self::UserIdPacket((pos, user_id)) => {
                 ui.horizontal(|ui| {

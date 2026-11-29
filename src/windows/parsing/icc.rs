@@ -444,11 +444,9 @@ impl IccProfileData {
                         range = Some(start..=end);
                     }
                 });
-                ui.horizontal(|ui| {
-                    if let Some(r) = one_tag.inner.ui(ui, idx, one_tag.offset, one_tag.length) {
-                        range = Some(r);
-                    }
-                });
+                if let Some(r) = one_tag.inner.ui(ui, idx, one_tag.offset, one_tag.length) {
+                    range = Some(r);
+                }
             }
         }
         range
