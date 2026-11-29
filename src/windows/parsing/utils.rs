@@ -153,21 +153,28 @@ macro_rules! define_type {
             /// Show ui
             fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
                 use crate::windows::parsing::utils::__with_inner;
+                let mut range = None;
                 ui.horizontal(|ui| {
                     ui.label(self.name());
                     ui.label(format!("(0x{:02x})", self.repr()));
+                    if ui.button("Show").clicked() {
+                        let start = self.pos;
+                        let size = std::mem::size_of::<$repr>();
+                        let end = (start + size).saturating_sub(1);
+                        range = Some(start..=end)
+                    }
                 });
                 match &self.inner {
                     $(
                         InnerType::$variant $( (__with_inner!($inner, inner)) )? => {
-                            #[allow(unused_mut, unused_assignments)]
-                            let mut result: Option<RangeInclusive<usize>> = None;
                             // Only emitted when `inner = ...` was given
-                            $( result = __with_inner!($inner, inner).ui(ui); )?
-                            result
+                            $( if let Some(r) = __with_inner!($inner, inner).ui(ui) {
+                                range = Some(r);
+                            })?
                         }
                     )*
                 }
+                range
             }
         }
     };

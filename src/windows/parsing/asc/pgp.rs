@@ -279,94 +279,12 @@ impl<'a> Stream<'a> {
 
         incomplete
     }
-
-    pub fn lookup(&mut self, table: &[Option<&'static str>]) -> Option<LookupResult> {
-        let octet = self.octet()?;
-
-        Some(LookupResult {
-            string: table.get(octet as usize).copied().flatten(),
-            id: octet,
-            critical: false,
-            raw: octet,
-        })
-    }
-
-    pub fn lookup_critical(&mut self, table: &[Option<&'static str>]) -> Option<LookupResult> {
-        let raw = self.octet()?;
-        let critical = (raw & 0x80) != 0;
-        let normalized = raw & !0x80;
-
-        Some(LookupResult {
-            string: table.get(normalized as usize).copied().flatten(),
-            id: normalized,
-            critical,
-            raw,
-        })
-    }
-
-    pub fn lookup_array(
-        &mut self,
-        table: &[Option<&'static str>],
-        n: usize,
-    ) -> Option<Vec<LookupResult>> {
-        let mut results = Vec::with_capacity(n);
-
-        for _ in 0..n {
-            results.push(self.lookup(table)?);
-        }
-
-        Some(results)
-    }
-
-    pub fn lookup_flags(
-        &mut self,
-        table: &[Option<&'static str>],
-        n: usize,
-    ) -> Option<Vec<LookupResult>> {
-        let flags = self.uint(n)?;
-        let mut results = Vec::new();
-
-        for bit in 0..(n * 8) {
-            let mask = 1u32 << bit;
-
-            if flags & mask != 0 {
-                results.push(LookupResult {
-                    string: table.get(mask as usize).copied().flatten(),
-                    id: mask as u8,
-                    critical: false,
-                    raw: mask as u8,
-                });
-            }
-        }
-
-        Some(results)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timestamp {
     Unix(u32),
     Never,
-}
-
-#[derive(Debug, Clone)]
-pub struct LookupResult {
-    pub string: Option<&'static str>,
-    pub id: u8,
-    pub critical: bool,
-    pub raw: u8,
-}
-
-impl LookupResult {
-    pub fn to_string(&self) -> String {
-        let name = self.string.unwrap_or("undefined");
-
-        if self.critical {
-            format!("{} (0x{:x})* (critical: 0x{:x})", name, self.id, self.raw)
-        } else {
-            format!("{} (0x{:x})", name, self.id)
-        }
-    }
 }
 
 /// Packet
