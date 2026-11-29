@@ -4,11 +4,11 @@ use std::ops::RangeInclusive;
 
 use bladvak::{
     ErrorManager,
-    eframe::egui::{self, Id, collapsing_header::CollapsingState},
+    eframe::egui::{self, CursorIcon, Id, collapsing_header::CollapsingState},
 };
 
-use crate::document::Document;
 use crate::windows::parsing::utils::define_type;
+use crate::{document::Document, windows::parsing::utils::Stream};
 
 /// PGP Raw data
 #[derive(Debug)]
@@ -47,18 +47,28 @@ impl PgpRawData {
                 length_size,
                 inner,
             } = p;
-            CollapsingState::load_with_default_open(
+            let state = CollapsingState::load_with_default_open(
                 ui.ctx(),
                 Id::unique(("details packet", idx)),
                 false,
-            )
-            .show_header(ui, |ui| {
-                ui.label(inner.name());
+            );
+            let mut should_toggle = false;
+            let mut resp = state.show_header(ui, |ui| {
+                if ui
+                    .label(inner.name())
+                    .on_hover_cursor(CursorIcon::Default)
+                    .clicked()
+                {
+                    should_toggle = true;
+                }
                 if ui.button("Show").clicked() {
                     new_range = Some(*start..=*end);
                 }
-            })
-            .body(|ui| {
+            });
+            if should_toggle {
+                resp.toggle();
+            }
+            resp.body(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("Tag: {tag}"));
                     if ui.button("Show").clicked() {
@@ -77,207 +87,9 @@ impl PgpRawData {
                     new_range = Some(r);
                 }
             });
-            ui.label(format!("{p:?}"));
             ui.separator();
         }
         (new_range, None)
-    }
-}
-
-#[derive(Debug)]
-pub struct Stream<'a> {
-    pub bytes: &'a [u8],
-    pub start: usize,
-    pub end: usize,
-    pub length_headers: Vec<usize>,
-    pub pos: usize,
-}
-
-impl<'a> Stream<'a> {
-    pub fn new(bytes: &'a [u8], start: usize, end: usize) -> Self {
-        Self {
-            bytes,
-            start,
-            end,
-            length_headers: Vec::new(),
-            pos: start,
-        }
-    }
-
-    pub fn remaining(&self) -> usize {
-        self.end.saturating_sub(self.pos)
-    }
-
-    pub fn to_array(&self) -> &[u8] {
-        &self.bytes[self.start..self.end]
-    }
-
-    pub fn octet(&mut self) -> Option<u8> {
-        if self.pos >= self.end {
-            return None;
-        }
-
-        while self.length_headers.first() == Some(&self.pos) {
-            self.pos += 1;
-            self.length_headers.remove(0);
-        }
-
-        if self.pos >= self.end {
-            return None;
-        }
-
-        let value = self.bytes[self.pos];
-        self.pos += 1;
-
-        Some(value)
-    }
-
-    pub fn uint(&mut self, n: usize) -> Option<u32> {
-        let mut ret = 0u32;
-
-        for _ in 0..n {
-            ret = (ret << 8) | self.octet()? as u32;
-        }
-
-        Some(ret)
-    }
-
-    pub fn uint16(&mut self) -> Option<u16> {
-        self.uint(2).map(|v| v as u16)
-    }
-
-    pub fn uint32(&mut self) -> Option<u32> {
-        self.uint(4)
-    }
-
-    pub fn time(&mut self) -> Option<Timestamp> {
-        let timestamp = self.uint32()?;
-
-        Some(if timestamp > 0 {
-            Timestamp::Unix(timestamp)
-        } else {
-            Timestamp::Never
-        })
-    }
-
-    pub fn hex(&mut self, n: usize) -> Option<String> {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-
-        let mut output = String::with_capacity(n * 2);
-
-        for _ in 0..n {
-            let byte = self.octet()?;
-
-            output.push(HEX[(byte >> 4) as usize] as char);
-            output.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-
-        Some(output)
-    }
-
-    pub fn utf8(&mut self, n: usize) -> Option<String> {
-        let mut bytes = Vec::with_capacity(n);
-
-        for _ in 0..n {
-            bytes.push(self.octet()?);
-        }
-
-        String::from_utf8(bytes).ok()
-    }
-
-    pub fn multi_precision_integer(&mut self) -> Option<String> {
-        let bit_length = self.uint16()? as usize;
-        let byte_length = (bit_length + 7) / 8;
-
-        self.hex(byte_length)
-    }
-
-    // RFC 4880 3.7.1.3
-    pub fn iteration_count(&mut self) -> Option<u32> {
-        let c = self.octet()?;
-
-        Some((16 + (c as u32 & 15)) << ((c >> 4) + 6))
-    }
-
-    // RFC 4880 4.2.2, 5.2.3.1
-    pub fn variable_length_length(
-        &mut self,
-        support_partial: bool,
-        mark: bool,
-    ) -> Option<(usize, usize)> {
-        let mut count = 0;
-        let mut length = self.octet()? as usize;
-        count += 1;
-
-        if mark {
-            self.length_headers.push(self.pos - 1);
-        }
-
-        if length < 192 {
-            return Some((length, count));
-        }
-
-        if length < if support_partial { 224 } else { 255 } {
-            length = ((length - 192) << 8) + self.octet()? as usize + 192;
-            count += 1;
-
-            if mark {
-                self.length_headers.push(self.pos - 1);
-            }
-
-            return Some((length, count));
-        }
-
-        // Partial lengths
-        if length < 255 {
-            let next = 1usize << (length & 0x1f);
-            let current_pos = self.pos;
-
-            self.pos = self.pos.checked_add(next + 1)?;
-
-            let (next_jump, new_count) = self.variable_length_length(support_partial, true)?;
-            count += new_count;
-
-            self.pos = current_pos;
-
-            return Some((next + next_jump, count));
-        }
-
-        length = self.uint32()? as usize;
-        count += 1;
-
-        if mark {
-            self.length_headers.push(self.pos - 1);
-            self.length_headers.push(self.pos - 2);
-            self.length_headers.push(self.pos - 3);
-            self.length_headers.push(self.pos - 4);
-        }
-
-        Some((length, count))
-    }
-
-    pub fn sub_parse<F>(&mut self, n: usize, f: F) -> bool
-    where
-        F: FnOnce(&mut Self),
-    {
-        let old_end = self.end;
-        let old_start = self.start;
-
-        self.start = self.pos;
-        self.end = self.pos.saturating_add(n).min(old_end);
-
-        f(self);
-
-        let incomplete = self.pos != self.end;
-
-        if incomplete {
-            self.pos = self.end;
-        }
-
-        self.start = old_start;
-        self.end = old_end;
-
-        incomplete
     }
 }
 
@@ -285,6 +97,18 @@ impl<'a> Stream<'a> {
 pub enum Timestamp {
     Unix(u32),
     Never,
+}
+
+impl Timestamp {
+    fn try_parse(stream: &mut Stream<'_>) -> Result<Timestamp, String> {
+        let timestamp = stream.uint32().ok_or("Cannot get time".to_string())?;
+
+        Ok(if timestamp > 0 {
+            Timestamp::Unix(timestamp)
+        } else {
+            Timestamp::Never
+        })
+    }
 }
 
 /// Packet
@@ -748,6 +572,7 @@ pub(crate) struct RsaKey {
 }
 
 impl RsaKey {
+    /// Try to parse
     fn try_parse(s: &mut Stream<'_>) -> Result<Self, &'static str> {
         let n_pos = s.pos;
         let n_size = s.uint16().ok_or("Cannot")?;
@@ -807,11 +632,128 @@ pub(crate) struct PublicKeyPacket {
     key: PublicKey,
 }
 
+impl PublicKeyPacket {
+    /// try to parse
+    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let version = stream.octet().ok_or("Cannot get version")?;
+        if version == 6 || version == 4 || version == 3 {
+            let created_at = Timestamp::try_parse(stream)?;
+            let valid_days = if version == 3 { stream.uint16() } else { None };
+            let pos = stream.pos;
+            let algorithm = stream.octet().ok_or("Cannot get algo")?;
+            let octet_count = if version == 6 { stream.uint32() } else { None };
+            let key = PublicKey::try_parse_from_code(stream, algorithm, pos)?;
+            let public_key_packet = PublicKeyPacket {
+                version,
+                created_at,
+                valid_days,
+                octet_count,
+                key,
+            };
+            Ok(public_key_packet)
+        } else {
+            Err("Unsupported version".to_string())
+        }
+    }
+    /// Show ui
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
+        let PublicKeyPacket {
+            version,
+            created_at,
+            valid_days,
+            octet_count,
+            key,
+        } = self;
+        ui.horizontal(|ui| {
+            ui.label(format!("Version: {version}"));
+            ui.label(format!("Created at: {created_at:?}"));
+            if let Some(v) = valid_days {
+                ui.label(format!("Valid days: {v:?}"));
+            }
+            if let Some(oc) = octet_count {
+                ui.label(format!("Octed count: {oc:?}"));
+            }
+        });
+        if let Some(r) = key.ui(ui) {
+            range = Some(r);
+        }
+        range
+    }
+}
+
+#[derive(Debug)]
+#[allow(clippy::missing_docs_in_private_items)]
+pub(crate) struct PublicKeyEncyptedSessionKey {
+    version: u8,
+    recipient_field_length: Option<u8>,
+    recipient_key_version: Option<u8>,
+    recipient_key_fingerprint: Option<StartPosition>,
+    recipient_anonymous: Option<bool>,
+    public_key_algorithm: u8,
+    encrypted_session_key: StartPosition,
+    key_id: Option<[u8; 8]>,
+}
+
+impl PublicKeyEncyptedSessionKey {
+    /// try to parse
+    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let version = stream.octet().ok_or("Cannot get version")?;
+        if version == 6 {
+            let recipient_field_length = stream.octet().ok_or("error")?;
+            let (recipient_key_version, recipient_key_fingerprint, recipient_anonymous) =
+                if recipient_field_length > 0 {
+                    let recipient_key_version = stream.octet();
+                    let recipient_key_fingerprint = Some(stream.pos);
+                    (recipient_key_version, recipient_key_fingerprint, None)
+                } else {
+                    (None, None, Some(true))
+                };
+            let public_key_algorithm = stream.octet().ok_or("error")?;
+            let encrypted_session_key = stream.pos;
+            Ok(Self {
+                version,
+                recipient_field_length: Some(recipient_field_length),
+                recipient_key_version,
+                recipient_key_fingerprint,
+                recipient_anonymous,
+                public_key_algorithm,
+                encrypted_session_key,
+                key_id: None,
+            })
+        } else if version == 3 {
+            let key_id = stream.bytes::<8>().ok_or("else")?;
+            let public_key_algorithm = stream.octet().ok_or("error")?;
+            let encrypted_session_key = if public_key_algorithm == 1 {
+                stream.pos
+            } else {
+                0
+            };
+            Ok(Self {
+                version,
+                recipient_field_length: None,
+                recipient_key_version: None,
+                recipient_key_fingerprint: None,
+                recipient_anonymous: None,
+                public_key_algorithm,
+                encrypted_session_key,
+                key_id: Some(key_id),
+            })
+        } else {
+            Err("Unsupported version".to_string())
+        }
+    }
+
+    fn ui(&self, ui: &mut egui::Ui) {
+        ui.label("TODO SESSION");
+    }
+}
+
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) enum InnerPacket {
     ReservedReally,
-    PublicKeyEncryptedSessionKeyPacket,
+    PublicKeyEncryptedSessionKeyPacket((StartPosition, PublicKeyEncyptedSessionKey)),
     SignaturePacket,
     SymmetricKeyEncryptedSessionKeyPacket,
     OnePassSignaturePacket,
@@ -824,7 +766,7 @@ pub(crate) enum InnerPacket {
     LiteralDataPacket,
     TrustPacket,
     UserIdPacket((StartPosition, String)),
-    PublicSubkeyPacket,
+    PublicSubkeyPacket((StartPosition, PublicKeyPacket)),
     UserAttributePacket,
     SymEncryptedIntegrityProtectedDataPacket,
     ReservedModif,
@@ -839,32 +781,15 @@ impl InnerPacket {
         let start_pos = stream.pos;
         let res = match tag {
             0 => Self::ReservedReally,
-            1 => Self::PublicKeyEncryptedSessionKeyPacket,
+            1 => Self::PublicKeyEncryptedSessionKeyPacket((
+                start_pos,
+                PublicKeyEncyptedSessionKey::try_parse(stream)?,
+            )),
             2 => Self::SignaturePacket,
             3 => Self::SymmetricKeyEncryptedSessionKeyPacket,
             4 => Self::OnePassSignaturePacket,
             5 => Self::SecretKeyPacket,
-            6 => {
-                let version = stream.octet().ok_or("Cannot get version")?;
-                if version == 6 || version == 4 || version == 3 {
-                    let created_at = stream.time().ok_or("Cannot get creation date")?;
-                    let valid_days = if version == 3 { stream.uint16() } else { None };
-                    let pos = stream.pos;
-                    let algorithm = stream.octet().ok_or("Cannot get algo")?;
-                    let octet_count = if version == 6 { stream.uint32() } else { None };
-                    let key = PublicKey::try_parse_from_code(stream, algorithm, pos)?;
-                    let public_key_packet = PublicKeyPacket {
-                        version,
-                        created_at,
-                        valid_days,
-                        octet_count,
-                        key,
-                    };
-                    Self::PublicKeyPacket((start_pos, public_key_packet))
-                } else {
-                    return Err("Unsupported version".to_string());
-                }
-            }
+            6 => Self::PublicKeyPacket((start_pos, PublicKeyPacket::try_parse(stream)?)),
             7 => Self::SecretSubKeyPacket,
             8 => Self::CompressedDataPacket,
             9 => Self::SymmetricallyEncryptedDataPacket,
@@ -875,7 +800,7 @@ impl InnerPacket {
                 let user_id = stream.utf8(length).ok_or("Cannot get string")?;
                 Self::UserIdPacket((start_pos, user_id))
             }
-            14 => Self::PublicSubkeyPacket,
+            14 => Self::PublicSubkeyPacket((start_pos, PublicKeyPacket::try_parse(stream)?)),
             17 => Self::UserAttributePacket,
             18 => Self::SymEncryptedIntegrityProtectedDataPacket,
             19 => Self::ReservedModif,
@@ -890,7 +815,9 @@ impl InnerPacket {
     fn name(&self) -> &str {
         match self {
             Self::ReservedReally => "Reserved - a packet tag MUST NOT have this value",
-            Self::PublicKeyEncryptedSessionKeyPacket => "Public Key Encrypted Session Key Packet",
+            Self::PublicKeyEncryptedSessionKeyPacket(_) => {
+                "Public Key Encrypted Session Key Packet"
+            }
             Self::SignaturePacket => "Signature Packet",
             Self::SymmetricKeyEncryptedSessionKeyPacket => {
                 "Symmetric-Key Encrypted Session Key Packet"
@@ -905,7 +832,7 @@ impl InnerPacket {
             Self::LiteralDataPacket => "Literal Data Packet",
             Self::TrustPacket => "Trust Packet",
             Self::UserIdPacket(_) => "User ID Packet",
-            Self::PublicSubkeyPacket => "Public Subkey Packet",
+            Self::PublicSubkeyPacket(_) => "Public Subkey Packet",
             Self::UserAttributePacket => "User Attribute Packet",
             Self::SymEncryptedIntegrityProtectedDataPacket => {
                 "Sym. Encrypted and Integrity Protected Data Packet"
@@ -921,25 +848,9 @@ impl InnerPacket {
     fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
         match self {
-            Self::PublicKeyPacket((pos, public_key)) => {
-                let PublicKeyPacket {
-                    version,
-                    created_at,
-                    valid_days,
-                    octet_count,
-                    key,
-                } = public_key;
-                ui.horizontal(|ui| {
-                    ui.label(format!("Version: {version}"));
-                    ui.label(format!("Created at: {created_at:?}"));
-                    if let Some(v) = valid_days {
-                        ui.label(format!("Valid days: {v:?}"));
-                    }
-                    if let Some(oc) = octet_count {
-                        ui.label(format!("Octed count: {oc:?}"));
-                    }
-                });
-                if let Some(r) = key.ui(ui) {
+            Self::PublicKeyPacket((pos, public_key))
+            | Self::PublicSubkeyPacket((pos, public_key)) => {
+                if let Some(r) = public_key.ui(ui) {
                     range = Some(r);
                 }
             }
@@ -955,6 +866,9 @@ impl InnerPacket {
             }
             Self::UnknownPacket => {
                 ui.label("Unknown packet");
+            }
+            Self::PublicKeyEncryptedSessionKeyPacket((_, d)) => {
+                d.ui(ui);
             }
             _ => {
                 ui.label("TODO");
