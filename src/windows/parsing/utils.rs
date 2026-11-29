@@ -63,3 +63,121 @@ pub(crate) fn read_buffer_dyn(buffer: &[u8], size: usize) -> Result<(&[u8], &[u8
 
     Ok((&buffer[size..], &buffer[..size]))
 }
+
+macro_rules! __with_inner {
+    ($_ty:ty, $($tt:tt)*) => { $($tt)* };
+}
+pub(crate) use __with_inner;
+
+macro_rules! define_type {
+    (
+        $type_name:ident : $repr:ty {
+            $(
+                $value:literal = $variant:ident {
+                    name = $name:literal
+                    $(, inner = $inner:ty)?
+                }
+            )*
+        }
+    ) => {
+        #[derive(Debug)]
+        pub enum InnerType {
+            $(
+                $variant $(($inner))?,
+            )*
+        }
+
+        #[derive(Debug)]
+        pub struct $type_name {
+            pub pos: usize,
+            pub inner: InnerType,
+        }
+
+        impl $type_name {
+            pub fn name(&self) -> &'static str {
+                match &self.inner {
+                    $(
+                         define_type!(@pattern $variant $(, $inner)? ) => $name,
+                    )*
+                }
+            }
+
+            pub fn try_parse_from_code(
+                reader: &mut Stream<'_>,
+                code: $repr,
+                pos: usize,
+            ) -> Result<Self, String> {
+                match code {
+                    $(
+                        $value => {
+                            Ok(Self {
+                                pos,
+                                inner: InnerType::$variant $(
+                                    (<$inner>::try_parse(reader)?)
+                                )?,
+                            })
+                        }
+                    )*
+                    _ => Err("Unknown type code".into()),
+                }
+            }
+
+            // pub fn try_parse(
+            //     reader: &mut Stream<'_>,
+            // ) -> Result<Self, Box<dyn std::error::Error>> {
+            //     let (pos, code) = reader.read::<$repr>()?;
+            //
+            //     match code {
+            //         $(
+            //             $value => {
+            //                 Ok(Self {
+            //                     pos,
+            //                     inner: InnerType::$variant $(
+            //                         (<$inner>::try_parse(reader)?)
+            //                     )?,
+            //                 })
+            //             }
+            //         )*
+            //         _ => Err("Unknown type code".into()),
+            //     }
+            // }
+            //
+            pub fn repr(&self) -> $repr {
+                match &self.inner {
+                    $(
+                         define_type!(@pattern $variant $(, $inner)? ) => $value,
+                    )*
+                }
+            }
+
+            /// Show ui
+            fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+                use crate::windows::parsing::utils::__with_inner;
+                ui.horizontal(|ui| {
+                    ui.label(self.name());
+                    ui.label(format!("(0x{:02x})", self.repr()));
+                });
+                match &self.inner {
+                    $(
+                        InnerType::$variant $( (__with_inner!($inner, inner)) )? => {
+                            #[allow(unused_mut, unused_assignments)]
+                            let mut result: Option<RangeInclusive<usize>> = None;
+                            // Only emitted when `inner = ...` was given
+                            $( result = __with_inner!($inner, inner).ui(ui); )?
+                            result
+                        }
+                    )*
+                }
+            }
+        }
+    };
+
+   (@pattern $variant:ident, $inner:ty) => {
+        InnerType::$variant(_)
+    };
+
+    (@pattern $variant:ident) => {
+        InnerType::$variant
+    };
+}
+pub(crate) use define_type;

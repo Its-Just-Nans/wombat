@@ -7,7 +7,8 @@ use bladvak::{
     eframe::egui::{self, Id, collapsing_header::CollapsingState},
 };
 
-use crate::{document::Document, windows::parsing::asc::pgp::PublicKey::ReservedAeDH};
+use crate::document::Document;
+use crate::windows::parsing::utils::define_type;
 
 /// PGP Raw data
 #[derive(Debug)]
@@ -727,6 +728,100 @@ lookup_fn!(revocation_reason_to_text, u8, {
     110 => "Private Use",
 });
 
+define_type! {
+    PublicKey: u8 {
+        0 = Reserved {
+            name = "Reserved"
+        }
+        1 = RsaEncryptOrSign {
+            name = "RSA (Encrypt or Sign)",
+            inner = RsaKey
+        }
+
+        2 = RsaEncryptOnly {
+            name = "RSA Encrypt-Only",
+            inner = RsaKey
+        }
+
+        3 = RsaSignOnly {
+            name = "RSA Sign-Only",
+            inner = RsaKey
+        }
+        16 = ElGamal{
+            name = "Elgamal (Encrypt-Only)"
+        }
+        17 = Dsa {
+            name = "DSA (Digital Signature Algorithm)"
+        }
+        18 = Ecdh {
+            name = "ECDH public key algorithm"
+        }
+        19 = Ecdsa {
+            name = "ECDSA public key algorithm"
+        }
+        20 = ReservedElGamal {
+            name = "Reserved (formerly Elgamal Encrypt or Sign)"
+        }
+        21 = ReservedDiffieHellman {
+            name = "Reserved for Diffie-Hellman (X9.42, as defined for IETF/S-MIME)"
+        }
+        22 = EdDsaLegacy {
+            name = "EdDSALegacy (deprecated)"
+        }
+        23 = ReservedAeDH {
+            name = "Reserved (AEDH)"
+        }
+        24 = ReservedAeDSA {
+            name = "Reserved (AEDSA)"
+        }
+        25  = X25519 {
+            name = "X25519"
+        }
+        26 = X448 {
+            name = "X448"
+        }
+        27 = Ed25519 {
+            name = "Ed25519"
+        }
+        28 = Ed448 {
+            name = "Ed448"
+        }
+        100 = PrivateOrExperimentalUse100 {
+            name = "Private or Experimental Use"
+        }
+        101 = PrivateOrExperimentalUse101 {
+            name = "Private or Experimental Use"
+        }
+        102 = PrivateOrExperimentalUse102 {
+            name = "Private or Experimental Use"
+        }
+        103 = PrivateOrExperimentalUse103 {
+            name = "Private or Experimental Use"
+        }
+        104 = PrivateOrExperimentalUse104 {
+            name = "Private or Experimental Use"
+        }
+        105 = PrivateOrExperimentalUse105 {
+            name = "Private or Experimental Use"
+        }
+        106 = PrivateOrExperimentalUse106 {
+            name = "Private or Experimental Use"
+        }
+        107 = PrivateOrExperimentalUse107 {
+            name = "Private or Experimental Use"
+        }
+        108 = PrivateOrExperimentalUse108 {
+            name = "Private or Experimental Use"
+        }
+        109 = PrivateOrExperimentalUse109 {
+            name = "Private or Experimental Use"
+        }
+        110 = PrivateOrExperimentalUse110 {
+            name = "Private or Experimental Use"
+        }
+    }
+}
+
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) struct RsaKey {
@@ -782,98 +877,6 @@ impl RsaKey {
     }
 }
 
-#[derive(Debug)]
-#[allow(clippy::missing_docs_in_private_items)]
-pub(crate) enum PublicKey {
-    Reserved,
-    RsaEncryptOrSign(RsaKey),
-    RsaEncryptOnly(RsaKey),
-    RsaSignOnly(RsaKey),
-    ElGamal((usize, usize, usize)),
-    Dsa,
-    Ecdh,
-    Ecdsa,
-    ReservedElGamal,
-    ReservedDiffieHellman,
-    EdDsaLegacy,
-    ReservedAeDH,
-    ReservedAeDSA,
-    X25519,
-    X448,
-    Ed25519,
-    Ed448,
-    Unknown(u8),
-}
-
-impl PublicKey {
-    /// parse
-    fn parse_from_tag(buffer: &mut Stream<'_>, tag: u8) -> Result<Self, &'static str> {
-        let res = match tag {
-            0 => Self::Reserved,
-            1 => Self::RsaEncryptOrSign(RsaKey::try_parse(buffer)?),
-            2 => Self::RsaEncryptOnly(RsaKey::try_parse(buffer)?),
-            3 => Self::RsaSignOnly(RsaKey::try_parse(buffer)?),
-            16 => Self::ElGamal((0, 0, 0)),
-            17 => Self::Dsa,
-            18 => Self::Ecdh,
-            19 => Self::Ecdsa,
-            20 => Self::ReservedElGamal,
-            21 => Self::ReservedDiffieHellman,
-            22 => Self::EdDsaLegacy,
-            23 => Self::ReservedAeDH,
-            24 => Self::ReservedAeDSA,
-            25 => Self::X25519,
-            26 => Self::X448,
-            27 => Self::Ed25519,
-            28 => Self::Ed448,
-            _ => Self::Unknown(tag),
-        };
-        Ok(res)
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Self::Reserved => "Reserved",
-            Self::RsaEncryptOrSign(_) => "RSA (Encrypt or Sign)",
-            Self::RsaEncryptOnly(_) => "RSA Encrypt-Only",
-            Self::RsaSignOnly(_) => "RSA Sign-Only",
-            Self::ElGamal(_) => "Elgamal (Encrypt-Only)",
-            Self::Dsa => "DSA (Digital Signature Algorithm)",
-            Self::Ecdh => "ECDH public key algorithm",
-            Self::Ecdsa => "ECDSA public key algorithm",
-            Self::ReservedElGamal => "Reserved (formerly Elgamal Encrypt or Sign)",
-            Self::ReservedDiffieHellman => {
-                "Reserved for Diffie-Hellman (X9.42, as defined for IETF/S-MIME)"
-            }
-            Self::EdDsaLegacy => "EdDSALegacy (deprecated)",
-            Self::ReservedAeDH => "Reserved (AEDH)",
-            Self::ReservedAeDSA => "Reserved (AEDSA)",
-            Self::X25519 => "X25519",
-            Self::X448 => "X448",
-            Self::Ed25519 => "Ed25519",
-            Self::Ed448 => "Ed448",
-            Self::Unknown(_) => "Private or Experimental Use",
-        }
-    }
-
-    /// Show ui
-    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
-        ui.label(self.name());
-        match self {
-            Self::RsaEncryptOrSign(d) | Self::RsaEncryptOnly(d) | Self::RsaSignOnly(d) => {
-                return d.ui(ui);
-            }
-            Self::ElGamal(d) => {
-                ui.label(format!("{:?}", d));
-            }
-            _ => {
-                ui.label("TODO");
-            }
-        }
-        None
-    }
-}
-
 type StartPosition = usize;
 
 #[derive(Debug)]
@@ -882,7 +885,6 @@ pub(crate) struct PublicKeyPacket {
     version: u8,
     created_at: Timestamp,
     valid_days: Option<u16>,
-    algorithm: u8,
     octet_count: Option<u32>,
     key: PublicKey,
 }
@@ -929,14 +931,14 @@ impl InnerPacket {
                 if version == 6 || version == 4 || version == 3 {
                     let created_at = stream.time().ok_or("Cannot get creation date")?;
                     let valid_days = if version == 3 { stream.uint16() } else { None };
+                    let pos = stream.pos;
                     let algorithm = stream.octet().ok_or("Cannot get algo")?;
                     let octet_count = if version == 6 { stream.uint32() } else { None };
-                    let key = PublicKey::parse_from_tag(stream, algorithm)?;
+                    let key = PublicKey::try_parse_from_code(stream, algorithm, pos)?;
                     let public_key_packet = PublicKeyPacket {
                         version,
                         created_at,
                         valid_days,
-                        algorithm,
                         octet_count,
                         key,
                     };
@@ -1006,7 +1008,6 @@ impl InnerPacket {
                     version,
                     created_at,
                     valid_days,
-                    algorithm,
                     octet_count,
                     key,
                 } = public_key;
@@ -1016,7 +1017,6 @@ impl InnerPacket {
                     if let Some(v) = valid_days {
                         ui.label(format!("Valid days: {v:?}"));
                     }
-                    ui.label(format!("Algorithm: {algorithm:?}"));
                     if let Some(oc) = octet_count {
                         ui.label(format!("Octed count: {oc:?}"));
                     }
