@@ -374,7 +374,9 @@ fn show_chunk_details(
         CollapsingHeader::new("Details of Image last-modification time")
             .id_salt("details_time")
             .show(ui, |ui| {
-                ui.label(format!("{year}-{month}-{day} {hours}h{minutes}m{seconds}s"));
+                ui.label(format!(
+                    "{year:04}-{month:02}-{day:02} {hours:02}h{minutes:02}m{seconds:02}s"
+                ));
             });
     }
     if chunk_type == "pHYs"

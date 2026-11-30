@@ -655,7 +655,7 @@ pub(crate) struct PublicKeyPacket {
 
 impl PublicKeyPacket {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>, mut len: usize) -> Result<Self, String> {
+    fn try_parse(stream: &mut Stream<'_>, _len: usize) -> Result<Self, String> {
         let version = StartAndValue::try_parse(stream)?;
         if version.value == 6 || version.value == 4 || version.value == 3 {
             let created_at = Timestamp::try_parse(stream)?;
