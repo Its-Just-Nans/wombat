@@ -3,6 +3,8 @@
 use bladvak::eframe::egui::{self, CollapsingHeader};
 use std::ops::RangeInclusive;
 
+use crate::windows::parsing::utils::Stream;
+
 /// png chunk
 #[derive(Debug)]
 pub(crate) struct PngChunk {
@@ -209,6 +211,7 @@ pub(crate) fn show_png_chunks_grid(
             ui.label("Start");
             ui.label("End");
             ui.label("CRC");
+            ui.label("Chunk");
             ui.end_row();
 
             for (index, one_chunk) in png_data.chunks.iter().enumerate() {
@@ -222,8 +225,16 @@ pub(crate) fn show_png_chunks_grid(
                 } = one_chunk;
 
                 ui.label(index.to_string());
-                ui.label(size.to_string());
-                ui.label(chunk_type);
+                if ui.button(size.to_string()).clicked() {
+                    let start = *start;
+                    let end = start.saturating_add(3); // 4 - 1 because inclusive
+                    return_range = Some(start..=end);
+                }
+                if ui.button(chunk_type).clicked() {
+                    let start = start.saturating_add(4);
+                    let end = start.saturating_add(3); // 4 - 1 because inclusive
+                    return_range = Some(start..=end);
+                }
                 ui.label(start.to_string());
                 ui.label(end.to_string());
                 ui.colored_label(
@@ -280,11 +291,20 @@ pub(crate) fn show_png_chunks_details(
                     ui.label("Start");
                     ui.label("End");
                     ui.label("CRC");
+                    ui.label("Chunk");
                     ui.end_row();
                 }
                 ui.label(index.to_string());
-                ui.label(size.to_string());
-                ui.label(chunk_type);
+                if ui.button(size.to_string()).clicked() {
+                    let start = *start;
+                    let end = start.saturating_add(3); // 4 - 1 because inclusive
+                    return_range = Some(start..=end);
+                }
+                if ui.button(chunk_type).clicked() {
+                    let start = start.saturating_add(4);
+                    let end = start.saturating_add(3); // 4 - 1 because inclusive
+                    return_range = Some(start..=end);
+                }
                 ui.label(start.to_string());
                 ui.label(end.to_string());
                 ui.colored_label(
@@ -428,6 +448,30 @@ fn show_chunk_details(
                 } else {
                     ui.label(format!("{chunk:?}"));
                 }
+            });
+    }
+    if chunk_type == "iCCP"
+        && let Some(chunk) = binary_file.get((*start + 8)..=(*end - 4))
+    {
+        #[allow(clippy::char_lit_as_u8)]
+        let null_separator = '\0' as u8;
+        let mut stream = Stream::from_buffer(chunk);
+        let profile_name = stream
+            .read_bytes_until_byte(null_separator)
+            .unwrap_or_default();
+        CollapsingHeader::new("Details of Embedded ICC profile")
+            .id_salt("details_iccp")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Profile name: ");
+                    let text: String = profile_name.iter().map(|&b| b as char).collect();
+                    ui.label(text);
+                });
+                let Ok(compression) = stream.read::<u8>() else {
+                    ui.label("Cannot read compression");
+                    return;
+                };
+                ui.label(format!("Compression: 0x{compression:02X}"));
             });
     }
 }

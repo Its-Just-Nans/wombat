@@ -221,6 +221,21 @@ impl<'a> Stream<'a> {
 
         Ok(bytes)
     }
+
+    pub fn read_bytes_until_byte(&mut self, delimiter: u8) -> Result<Vec<u8>, String> {
+        let remaining = &self.bytes[self.pos..self.end];
+
+        let len = remaining
+            .iter()
+            .position(|&b| b == delimiter)
+            .ok_or("Delimiter not found")?;
+
+        let bytes = remaining[..len].to_vec();
+
+        self.pos += len + 1; // Also consume delimiter
+
+        Ok(bytes)
+    }
 }
 
 pub(crate) trait ReadFrom: Sized {
