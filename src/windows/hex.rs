@@ -144,7 +144,9 @@ impl HexViewer {
                 } else {
                     (offset_needed - document.offset.current) * Vec2::UP
                 };
-                ui.scroll_with_delta(offset_needed);
+                if display_settings.auto_scroll {
+                    ui.scroll_with_delta(offset_needed);
+                }
                 document.offset.need_change = false;
             }
             document.offset.current = ui.clip_rect().top() - ui.min_rect().top();

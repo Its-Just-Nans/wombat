@@ -15,6 +15,8 @@ pub(crate) struct DisplaySettings {
     pub(crate) show_color_picker: bool,
     /// current data view
     pub(crate) data_view: DataView,
+    /// should auto scroll
+    pub(crate) auto_scroll: bool,
 }
 
 impl Default for DisplaySettings {
@@ -24,6 +26,7 @@ impl Default for DisplaySettings {
             limit_to_base_ascii: true,
             show_color_picker: true,
             data_view: DataView::Hex,
+            auto_scroll: true,
         }
     }
 }

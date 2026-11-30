@@ -89,6 +89,10 @@ impl BladvakPanel for FileInfo {
             &mut app.display_settings.show_color_picker,
             "Show color picker",
         );
+        ui.checkbox(
+            &mut app.display_settings.auto_scroll,
+            "Auto scroll",
+        );
         ui.horizontal(|ui| {
             ui.label("Default data view");
             egui::ComboBox::from_id_salt("data_view_combo_box")
