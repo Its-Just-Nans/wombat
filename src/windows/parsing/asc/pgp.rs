@@ -6,6 +6,7 @@ use bladvak::{
     ErrorManager,
     eframe::egui::{self, CursorIcon, Id, collapsing_header::CollapsingState},
 };
+use time::OffsetDateTime;
 
 use crate::windows::parsing::utils::define_type;
 use crate::{document::Document, windows::parsing::utils::Stream};
@@ -93,21 +94,44 @@ impl PgpRawData {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Timestamp {
-    Unix(u32),
-    Never,
+/// Timestamp
+#[derive(Debug)]
+pub struct Timestamp {
+    pos: StartAndSize,
+    date: Option<u32>,
 }
 
 impl Timestamp {
+    /// Try to parse
     fn try_parse(stream: &mut Stream<'_>) -> Result<Timestamp, String> {
+        let pos = stream.pos;
         let timestamp = stream.uint32().ok_or("Cannot get time".to_string())?;
 
-        Ok(if timestamp > 0 {
-            Timestamp::Unix(timestamp)
-        } else {
-            Timestamp::Never
+        let date = if timestamp > 0 { Some(timestamp) } else { None };
+        Ok(Self {
+            pos: StartAndSize::new(pos, 4),
+            date,
         })
+    }
+
+    /// Show
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
+        ui.horizontal(|ui| {
+            if let Some(d) = self.date {
+                if let Ok(date) = OffsetDateTime::from_unix_timestamp(i64::from(d)) {
+                    ui.label(date.to_string());
+                } else {
+                    ui.label("Date: Cannot convert unix timestamp");
+                }
+            } else {
+                ui.label("Date: Invalid date");
+            }
+            if let Some(r) = self.pos.ui(ui) {
+                range = Some(r);
+            }
+        });
+        range
     }
 }
 
@@ -680,7 +704,6 @@ impl PublicKeyPacket {
             } else {
                 None
             };
-            eprintln!("{} {}", pos, len);
             let key =
                 PublicKey::try_parse_from_code(stream, algorithm, StartAndSize::new(pos, len))?;
             let public_key_packet = PublicKeyPacket {
@@ -707,14 +730,16 @@ impl PublicKeyPacket {
         } = self;
         ui.horizontal(|ui| {
             ui.label(format!("Version: {version}"));
-            ui.label(format!("Created at: {created_at:?}"));
-            if let Some(v) = valid_days {
-                ui.label(format!("Valid days: {v:?}"));
-            }
-            if let Some(oc) = octet_count {
-                ui.label(format!("Octed count: {oc:?}"));
-            }
         });
+        if let Some(r) = created_at.ui(ui) {
+            range = Some(r);
+        }
+        if let Some(v) = valid_days {
+            ui.label(format!("Valid days: {v:?}"));
+        }
+        if let Some(oc) = octet_count {
+            ui.label(format!("Octed count: {oc:?}"));
+        }
         if let Some(r) = key.ui(ui) {
             range = Some(r);
         }

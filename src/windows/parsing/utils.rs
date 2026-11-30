@@ -288,6 +288,7 @@ macro_rules! __with_inner {
 }
 pub(crate) use __with_inner;
 
+/// Define a type and the methods
 macro_rules! define_type {
     (
         $type_name:ident : $repr:ty {
