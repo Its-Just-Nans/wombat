@@ -86,16 +86,26 @@ pub(crate) struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
-    /// New a stream
-    pub fn new(bytes: &'a [u8], _start: usize, end: usize) -> Self {
+    /// Stream
+    pub fn from_buffer(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
             // start,
-            end,
+            end: bytes.len(),
             length_headers: Vec::new(),
             pos: 0,
         }
     }
+    // /// New a stream
+    // pub fn new(bytes: &'a [u8], _start: usize, end: usize) -> Self {
+    //     Self {
+    //         bytes,
+    //         // start,
+    //         end,
+    //         length_headers: Vec::new(),
+    //         pos: 0,
+    //     }
+    // }
     //
     // pub fn remaining(&self) -> usize {
     //     self.end.saturating_sub(self.pos)
@@ -255,6 +265,21 @@ impl<'a> Stream<'a> {
         let bytes = self.bytes[self.pos..end]
             .try_into()
             .map_err(|_| "Invalid byte length")?;
+
+        self.pos = end;
+
+        Ok(bytes)
+    }
+
+    /// read n bytes
+    pub fn read_bytes_dyn(&mut self, n: usize) -> Result<Vec<u8>, String> {
+        let end = self.pos.checked_add(n).ok_or("Position overflow")?;
+
+        if end > self.end {
+            return Err("Unexpected end of stream".into());
+        }
+
+        let bytes = self.bytes[self.pos..end].to_vec();
 
         self.pos = end;
 
