@@ -7481,6 +7481,7 @@ dependencies = [
  "hex",
  "kamadak-exif",
  "md-5",
+ "paste",
  "qrcode",
  "roxmltree 0.21.2",
  "rsa",

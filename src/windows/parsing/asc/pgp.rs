@@ -8,7 +8,7 @@ use bladvak::{
 };
 use time::OffsetDateTime;
 
-use crate::windows::parsing::utils::define_type;
+use crate::windows::parsing::utils::{StartAndSize, StartAndValue, define_type};
 use crate::{document::Document, windows::parsing::utils::Stream};
 
 /// PGP Raw data
@@ -641,40 +641,10 @@ impl RsaKey {
     }
 }
 
-type StartPosition = usize;
-
-#[derive(Debug)]
-pub struct StartAndSize {
-    /// position
-    pos: usize,
-    /// length
-    len: usize,
-}
-
-impl StartAndSize {
-    /// New
-    fn new(pos: usize, len: usize) -> Self {
-        Self { pos, len }
-    }
-    /// Show ui
-    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
-        self.ui_with_offset(ui, 0)
-    }
-    /// Show ui with offset
-    fn ui_with_offset(&self, ui: &mut egui::Ui, offset: usize) -> Option<RangeInclusive<usize>> {
-        if ui.button("Show").clicked() {
-            let start = self.pos.saturating_add(offset);
-            let end = self.pos.saturating_add(self.len).saturating_sub(1);
-            return Some(start..=end);
-        }
-        None
-    }
-}
-
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) struct PublicKeyPacket {
-    version: u8,
+    version: StartAndValue<u8>,
     created_at: Timestamp,
     valid_days: Option<u16>,
     octet_count: Option<u32>,
@@ -684,28 +654,22 @@ pub(crate) struct PublicKeyPacket {
 impl PublicKeyPacket {
     /// try to parse
     fn try_parse(stream: &mut Stream<'_>, mut len: usize) -> Result<Self, String> {
-        let version = stream.octet().ok_or("Cannot get version")?;
-        len = len.saturating_sub(1);
-        if version == 6 || version == 4 || version == 3 {
+        let version = StartAndValue::try_parse(stream)?;
+        if version.value == 6 || version.value == 4 || version.value == 3 {
             let created_at = Timestamp::try_parse(stream)?;
-            len = len.saturating_sub(4);
-            let valid_days = if version == 3 {
-                let v = stream.uint16();
-                len = len.saturating_sub(2);
-                v
+            let valid_days = if version.value == 3 {
+                stream.uint16()
             } else {
                 None
             };
             let pos = stream.pos;
             let algorithm = stream.octet().ok_or("Cannot get algo")?;
-            let octet_count = if version == 6 {
-                let v = stream.uint32();
-                v
+            let octet_count = if version.value == 6 {
+                stream.uint32()
             } else {
                 None
             };
-            let key =
-                PublicKey::try_parse_from_code(stream, algorithm, StartAndSize::new(pos, len))?;
+            let key = PublicKey::try_parse_from_code(stream, algorithm, StartAndSize::new(pos, 1))?;
             let public_key_packet = PublicKeyPacket {
                 version,
                 created_at,
@@ -722,14 +686,17 @@ impl PublicKeyPacket {
     fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
         let PublicKeyPacket {
-            version,
             created_at,
             valid_days,
             octet_count,
             key,
+            ..
         } = self;
         ui.horizontal(|ui| {
-            ui.label(format!("Version: {version}"));
+            ui.label("Version:");
+            if let Some(r) = self.version.ui_hex(ui) {
+                range = Some(r);
+            }
         });
         if let Some(r) = created_at.ui(ui) {
             range = Some(r);
@@ -740,6 +707,12 @@ impl PublicKeyPacket {
         if let Some(oc) = octet_count {
             ui.label(format!("Octed count: {oc:?}"));
         }
+        ui.horizontal(|ui| {
+            ui.label("Algorithm:");
+            if let Some(r) = key.ui_title(ui) {
+                range = Some(r);
+            }
+        });
         if let Some(r) = key.ui(ui) {
             range = Some(r);
         }
@@ -750,21 +723,27 @@ impl PublicKeyPacket {
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) struct PublicKeyEncryptedSessionKey {
-    version: u8,
+    version: StartAndValue<u8>,
     recipient_field_length: Option<u8>,
     recipient_key_version: Option<u8>,
     recipient_key_fingerprint: Option<StartAndSize>,
     recipient_anonymous: Option<bool>,
-    public_key_algorithm: u8,
-    encrypted_session_key: StartAndSize,
-    key_id: Option<[u8; 8]>,
+    public_key_algorithm: PublicKeyValue,
+    encrypted_session_key: (StartAndValue<u16>, StartAndSize),
+    key_id: Option<StartAndValue<[u8; 8]>>,
 }
 
 impl PublicKeyEncryptedSessionKey {
     /// try to parse
     fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
-        let version = stream.octet().ok_or("Cannot get version")?;
-        if version == 6 {
+        let version = StartAndValue::try_parse(stream)?;
+        let (
+            recipient_field_length,
+            recipient_key_version,
+            recipient_key_fingerprint,
+            recipient_anonymous,
+            key_id,
+        ) = if version.value == 6 {
             let recipient_field_length = stream.octet().ok_or("error")?;
             let (recipient_key_version, recipient_key_fingerprint, recipient_anonymous) =
                 if recipient_field_length > 0 {
@@ -774,42 +753,50 @@ impl PublicKeyEncryptedSessionKey {
                 } else {
                     (None, None, Some(true))
                 };
-            let public_key_algorithm = stream.octet().ok_or("error")?;
-            let encrypted_session_key = StartAndSize::new(stream.pos, 1);
-            Ok(Self {
-                version,
-                recipient_field_length: Some(recipient_field_length),
+            (
+                Some(recipient_field_length),
                 recipient_key_version,
                 recipient_key_fingerprint,
                 recipient_anonymous,
-                public_key_algorithm,
-                encrypted_session_key,
-                key_id: None,
-            })
-        } else if version == 3 {
-            let key_id = stream.bytes::<8>().ok_or("else")?;
-            let public_key_algorithm = stream.octet().ok_or("error")?;
-            let encrypted_session_key = StartAndSize::new(stream.pos, 1);
-            Ok(Self {
-                version,
-                recipient_field_length: None,
-                recipient_key_version: None,
-                recipient_key_fingerprint: None,
-                recipient_anonymous: None,
-                public_key_algorithm,
-                encrypted_session_key,
-                key_id: Some(key_id),
-            })
+                None,
+            )
+        } else if version.value == 3 {
+            let key_id = StartAndValue::try_parse(stream)?;
+            (None, None, None, None, Some(key_id))
         } else {
-            Err("Unsupported version".to_string())
-        }
+            return Err("Unsupported version".to_string());
+        };
+        let pos = stream.pos;
+        let public_key_algorithm = stream.octet().ok_or("error")?;
+        let public_key_algorithm =
+            PublicKeyValue::try_parse_from_code(public_key_algorithm, StartAndSize::new(pos, 1))?;
+        let mut length = StartAndValue::try_parse_be(stream)?;
+        let l_size = ((length.value + 7) as f32 / 8.0).floor() as usize;
+        length.value = l_size as u16;
+        let encrypted_session_key = (length, StartAndSize::new(stream.pos, l_size));
+        stream.advance_by(l_size)?;
+        Ok(Self {
+            version,
+            recipient_field_length,
+            recipient_key_version,
+            recipient_key_fingerprint,
+            recipient_anonymous,
+            public_key_algorithm,
+            encrypted_session_key,
+            key_id,
+        })
     }
 
     /// show ui
     fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
-        ui.label(format!("Version: {}", self.version));
-        if self.version == 6 {
+        ui.horizontal(|ui| {
+            ui.label("Version:");
+            if let Some(r) = self.version.ui_hex(ui) {
+                range = Some(r);
+            }
+        });
+        if self.version.value == 6 {
             if let Some(len) = self.recipient_field_length {
                 ui.label(format!("Recipient Field length {len}"));
             }
@@ -827,23 +814,35 @@ impl PublicKeyEncryptedSessionKey {
                     "Anonymous: false"
                 });
             }
-            ui.label(format!(
-                "Public Key algorithm: {:02x}",
-                self.public_key_algorithm
-            )); // TODO
-        // name
-        } else if self.version == 3 {
-            if let Some(key) = self.key_id {
-                ui.label(format!("Key Id: {key:02X?}"));
+            ui.horizontal(|ui| {
+                ui.label("Public Key algorithm:");
+                if let Some(r) = self.public_key_algorithm.ui(ui) {
+                    range = Some(r);
+                }
+            });
+        } else if self.version.value == 3 {
+            if let Some(key) = &self.key_id {
+                ui.horizontal(|ui| {
+                    ui.label("Key Id:");
+                    if let Some(r) = key.ui_hex(ui) {
+                        range = Some(r);
+                    }
+                });
             }
-            ui.label(format!(
-                "Public Key algorithm: 0x{:02X}",
-                self.public_key_algorithm
-            )); // TODO name
+            ui.horizontal(|ui| {
+                ui.label("Public Key algorithm:");
+                if let Some(r) = self.public_key_algorithm.ui(ui) {
+                    range = Some(r);
+                }
+            });
         }
         ui.horizontal(|ui| {
-            ui.label("Encrypted Session key: ");
-            if let Some(e) = self.encrypted_session_key.ui(ui) {
+            ui.label("Encrypted Session key: (length");
+            if let Some(e) = self.encrypted_session_key.0.ui_numeric(ui) {
+                range = Some(e);
+            }
+            ui.label(")");
+            if let Some(e) = self.encrypted_session_key.1.ui(ui) {
                 range = Some(e);
             }
         });

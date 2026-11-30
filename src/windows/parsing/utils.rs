@@ -1,5 +1,7 @@
 //! utils functions for parsing
 
+use std::{fmt::Display, ops::RangeInclusive};
+
 /// read a u16
 pub(crate) fn read_u16(buffer: &[u8], little_endian: bool) -> Result<(&[u8], u16), &'static str> {
     if buffer.len() < 2 {
@@ -281,11 +283,212 @@ impl<'a> Stream<'a> {
 
         incomplete
     }
+
+    pub fn read<T: ReadFrom>(&mut self) -> Result<T, String> {
+        T::read_from(self)
+    }
+
+    pub fn read_be<T: ReadFrom>(&mut self) -> Result<T, String> {
+        T::read_from_be(self)
+    }
+
+    pub fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let end = self.pos.checked_add(N).ok_or("Position overflow")?;
+
+        if end > self.end {
+            return Err("Unexpected end of stream".into());
+        }
+
+        let bytes = self.bytes[self.pos..end]
+            .try_into()
+            .map_err(|_| "Invalid byte length")?;
+
+        self.pos = end;
+
+        Ok(bytes)
+    }
 }
 
+pub(crate) trait ReadFrom: Sized {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String>;
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String>;
+}
+
+impl ReadFrom for u8 {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(stream.read_bytes::<1>()?[0])
+    }
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(stream.read_bytes::<1>()?[0])
+    }
+}
+
+impl ReadFrom for u16 {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u16::from_le_bytes(stream.read_bytes::<2>()?))
+    }
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u16::from_be_bytes(stream.read_bytes::<2>()?))
+    }
+}
+
+impl ReadFrom for u32 {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u32::from_le_bytes(stream.read_bytes::<4>()?))
+    }
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u32::from_be_bytes(stream.read_bytes::<4>()?))
+    }
+}
+
+impl ReadFrom for u64 {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u64::from_le_bytes(stream.read_bytes::<8>()?))
+    }
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u64::from_be_bytes(stream.read_bytes::<8>()?))
+    }
+}
+
+impl<const N: usize> ReadFrom for [u8; N] {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        stream.read_bytes::<N>()
+    }
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        stream.read_bytes::<N>()
+    }
+}
+
+/// Display a value as Hex
+pub(crate) trait DisplayHex {
+    /// Display as hex
+    fn display_hex(&self) -> String;
+}
+
+impl DisplayHex for u8 {
+    fn display_hex(&self) -> String {
+        format!("0x{self:02X}")
+    }
+}
+
+impl DisplayHex for u16 {
+    fn display_hex(&self) -> String {
+        format!("0x{self:04X}")
+    }
+}
+
+impl DisplayHex for u32 {
+    fn display_hex(&self) -> String {
+        format!("0x{self:08X}")
+    }
+}
+
+impl DisplayHex for u64 {
+    fn display_hex(&self) -> String {
+        format!("0x{self:016X}")
+    }
+}
+
+impl<const N: usize> DisplayHex for [u8; N] {
+    fn display_hex(&self) -> String {
+        self.iter().map(|b| format!("{:02X}", b)).collect()
+    }
+}
+
+/// Position and length
+#[derive(Debug)]
+pub(crate) struct StartAndSize {
+    /// position
+    pub(crate) pos: usize,
+    /// length
+    pub(crate) len: usize,
+}
+
+impl StartAndSize {
+    /// New
+    pub(crate) fn new(pos: usize, len: usize) -> Self {
+        Self { pos, len }
+    }
+    /// Show ui
+    pub(crate) fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        self.ui_with_offset(ui, 0)
+    }
+    /// Show ui with offset
+    pub(crate) fn ui_with_offset(
+        &self,
+        ui: &mut egui::Ui,
+        offset: usize,
+    ) -> Option<RangeInclusive<usize>> {
+        if ui.button("Show").clicked() {
+            let start = self.pos.saturating_add(offset);
+            let end = self.pos.saturating_add(self.len).saturating_sub(1);
+            return Some(start..=end);
+        }
+        None
+    }
+}
+
+/// Position and length
+#[derive(Debug)]
+pub(crate) struct StartAndValue<T> {
+    /// position
+    pub(crate) pos: usize,
+    /// value
+    pub(crate) value: T,
+}
+
+impl<T: ReadFrom> StartAndValue<T> {
+    /// New
+    pub(crate) fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let pos = stream.pos;
+        let value = stream.read::<T>()?;
+        Ok(Self { pos, value })
+    }
+
+    pub(crate) fn try_parse_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let pos = stream.pos;
+        let value = stream.read_be::<T>()?;
+        Ok(Self { pos, value })
+    }
+}
+
+impl<T: Display> StartAndValue<T> {
+    /// Show ui numeric
+    pub(crate) fn ui_numeric(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        ui.label(self.value.to_string());
+        if ui.button("Show").clicked() {
+            let start = self.pos;
+            let end = self
+                .pos
+                .saturating_add(std::mem::size_of::<T>())
+                .saturating_sub(1);
+            return Some(start..=end);
+        }
+        None
+    }
+}
+
+impl<T: DisplayHex> StartAndValue<T> {
+    /// Show ui as hex
+    pub(crate) fn ui_hex(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        ui.label(self.value.display_hex());
+        if ui.button("Show").clicked() {
+            let start = self.pos;
+            let end = self
+                .pos
+                .saturating_add(std::mem::size_of::<T>())
+                .saturating_sub(1);
+            return Some(start..=end);
+        }
+        None
+    }
+}
+
+/// with inner
 macro_rules! __with_inner {
     ($_ty:ty, $($tt:tt)*) => { $($tt)* };
 }
+
 pub(crate) use __with_inner;
 
 /// Define a type and the methods
@@ -305,6 +508,53 @@ macro_rules! define_type {
             $(
                 $variant $(($inner))?,
             )*
+        }
+
+        paste::paste! {
+            #[derive(Debug)]
+            pub struct [<$type_name Value>] {
+                pos: StartAndSize,
+                pub value: $repr,
+            }
+
+            impl [<$type_name Value>] {
+                pub fn name(&self) -> &'static str {
+                    match self.value {
+                        $(
+                             $value => $name,
+                        )*
+                        _ => "Unkown"
+                    }
+                }
+
+                pub fn try_parse_from_code(
+                    code: $repr,
+                    pl: StartAndSize,
+                ) -> Result<Self, String> {
+                    match code {
+                        $(
+                            $value => {
+                                Ok(Self {
+                                    pos: pl,
+                                    value: code,
+                                })
+                            }
+                        )*
+                        _ => Err("Unknown type code".into()),
+                    }
+                }
+                fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+                    let mut range = None;
+                    ui.horizontal(|ui| {
+                        ui.label(format!("0x{:02x} - ", self.value));
+                        ui.label(self.name());
+                        if let Some(r) = self.pos.ui(ui) {
+                            range = Some(r);
+                        }
+                    });
+                    range
+                }
+            }
         }
 
         #[derive(Debug)]
@@ -370,17 +620,22 @@ macro_rules! define_type {
                 }
             }
 
-            /// Show ui
-            fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
-                use crate::windows::parsing::utils::__with_inner;
+            /// Show ui title
+            fn ui_title(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
                 let mut range = None;
                 ui.horizontal(|ui| {
+                    ui.label(format!("0x{:02x} - ", self.repr()));
                     ui.label(self.name());
-                    ui.label(format!("(0x{:02x})", self.repr()));
                     if let Some(r) = self.pos.ui(ui) {
                         range = Some(r);
                     }
                 });
+                range
+            }
+            /// Show ui
+            fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+                use crate::windows::parsing::utils::__with_inner;
+                let mut range = None;
                 match &self.inner {
                     $(
                         InnerType::$variant $( (__with_inner!($inner, inner)) )? => {
@@ -404,4 +659,5 @@ macro_rules! define_type {
         InnerType::$variant
     };
 }
+use bladvak::eframe::egui;
 pub(crate) use define_type;
