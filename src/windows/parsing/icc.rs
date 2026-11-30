@@ -6,10 +6,7 @@ use std::{fmt::Display, ops::RangeInclusive};
 
 use bladvak::eframe::egui::{self, Id, collapsing_header::CollapsingState};
 
-use crate::windows::parsing::{
-    icc::InnerTag::ParsingError,
-    utils::{read_buffer, read_buffer_dyn, read_u16, read_u32, read_u64},
-};
+use crate::windows::parsing::{icc::InnerTag::ParsingError, utils::Stream};
 
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
@@ -182,28 +179,23 @@ struct MultiLocalizedUnicodeData {
 
 impl MultiLocalizedUnicodeData {
     /// Try to parse
-    fn try_parse(buffer: &[u8]) -> Result<(&[u8], Self), &'static str> {
-        let (buffer, reserved) = read_buffer::<4>(buffer)?;
+    fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
+        let reserved = s.read::<[u8; 4]>()?;
         if reserved != [0, 0, 0, 0] {
-            return Err("Reserved is not empty");
+            return Err("Reserved is not empty".into());
         }
-        let (buffer, number_of_records) = read_u32(buffer, false)?;
-        let (mut buffer, record_size) = read_u32(buffer, false)?;
+        let number_of_records = s.read_be::<u32>()?;
+        let record_size = s.read_be::<u32>()?;
         if record_size != 12 {
-            return Err("Invalid record size");
+            return Err("Invalid record size".into());
         }
         let mut values = Vec::new();
         for _ in 0..number_of_records {
-            let (buff, first_record_lang_code) = read_u16(buffer, false)?;
-            buffer = buff;
-            let (buff, first_record_country_code) = read_u16(buffer, false)?;
-            buffer = buff;
-            let (buff, first_record_string_length) = read_u32(buffer, false)?;
-            buffer = buff;
-            let (buff, first_record_string_offset) = read_u32(buffer, false)?;
-            buffer = buff;
-            let (buff, value) = read_buffer_dyn(buffer, first_record_string_length as usize)?;
-            buffer = buff;
+            let first_record_lang_code = s.read_be::<u16>()?;
+            let first_record_country_code = s.read_be::<u16>()?;
+            let first_record_string_length = s.read_be::<u32>()?;
+            let first_record_string_offset = s.read_be::<u32>()?;
+            let value = s.read_bytes_dyn(first_record_string_length as usize)?;
             let value =
                 String::from_utf8(value.to_vec()).map_err(|_e| "Failed to convert string")?;
 
@@ -221,7 +213,7 @@ impl MultiLocalizedUnicodeData {
             record_size,
             values,
         };
-        Ok((buffer, mluc))
+        Ok(mluc)
     }
 }
 
@@ -309,96 +301,92 @@ pub(crate) struct IccProfileHeader {
 
 impl IccProfileHeader {
     /// Try to parse the profile
-    pub(crate) fn try_parse(binary_file: &[u8]) -> Result<(&[u8], Self), String> {
-        let (buffer, size) = read_u32(binary_file, false)?;
-        if (size as usize) != binary_file.len() {
+    pub(crate) fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
+        let size = s.read_be::<u32>()?;
+        if (size as usize) != s.end {
             return Err("Incorrect length of ICC profile".to_string());
         }
-        let (buffer, preferred_cmm) = read_buffer::<4>(buffer)?;
-        let (buffer, profile_version) = read_u32(buffer, false)?;
-        let (buffer, profile_class) = read_buffer::<4>(buffer)?;
-        let (buffer, colour_space) = read_buffer::<4>(buffer)?;
+        let preferred_cmm = s.read::<[u8; 4]>()?;
+        let profile_version = s.read_be::<u32>()?;
+        let profile_class = s.read::<[u8; 4]>()?;
+        let colour_space = s.read::<[u8; 4]>()?;
         let colour_space = ColourSpace::parse(colour_space);
-        let (buffer, pcs) = read_buffer::<4>(buffer)?;
-        let (buffer, date_created) = read_buffer::<12>(buffer)?;
+        let pcs = s.read::<[u8; 4]>()?;
+        let date_created = s.read::<[u8; 12]>()?;
         let date_created = DateTimeNumber::parse(date_created);
-        let (buffer, acsp_signature) = read_buffer::<4>(buffer)?;
+        let acsp_signature = s.read::<[u8; 4]>()?;
         if &acsp_signature != b"acsp" {
             return Err("Incorrect acsp signature".to_string());
         }
         let acsp_signature = TagSignature(acsp_signature);
 
-        let (buffer, primary_signature) = read_buffer::<4>(buffer)?;
-        let (buffer, profile_flag) = read_u32(buffer, false)?;
-        let (buffer, device_manufacturer) = read_buffer::<4>(buffer)?;
-        let (buffer, device_model) = read_buffer::<4>(buffer)?;
-        let (buffer, device_attributes) = read_u64(buffer, false)?;
-        let (buffer, rendering_intent) = read_u32(buffer, false)?;
-        let (buffer, xyz_nums) = read_buffer::<12>(buffer)?;
-        let (buffer, profile_creator) = read_buffer::<4>(buffer)?;
-        let (buffer, profile_id) = read_buffer::<16>(buffer)?;
-        let (buffer, spectral_pcs) = read_buffer::<4>(buffer)?;
-        let (buffer, spectral_wavelength) = read_buffer::<6>(buffer)?;
-        let (buffer, bi_spectral_wavelength) = read_buffer::<6>(buffer)?;
-        let (buffer, mcs_signature) = read_u32(buffer, false)?;
-        let (buffer, profile_sub_class) = read_buffer::<4>(buffer)?;
-        let (buffer, reserved) = read_u32(buffer, false)?;
+        let primary_signature = s.read::<[u8; 4]>()?;
+        let profile_flag = s.read_be::<u32>()?;
+        let device_manufacturer = s.read::<[u8; 4]>()?;
+        let device_model = s.read::<[u8; 4]>()?;
+        let device_attributes = s.read_be::<u64>()?;
+        let rendering_intent = s.read_be::<u32>()?;
+        let xyz_nums = s.read::<[u8; 12]>()?;
+        let profile_creator = s.read::<[u8; 4]>()?;
+        let profile_id = s.read::<[u8; 16]>()?;
+        let spectral_pcs = s.read::<[u8; 4]>()?;
+        let spectral_wavelength = s.read::<[u8; 6]>()?;
+        let bi_spectral_wavelength = s.read::<[u8; 6]>()?;
+        let mcs_signature = s.read_be::<u32>()?;
+        let profile_sub_class = s.read::<[u8; 4]>()?;
+        let reserved = s.read_be::<u32>()?;
         if reserved != 0 {
             return Err("Reserved should be 0".to_string());
         }
-        Ok((
-            buffer,
-            Self {
-                size,
-                preferred_cmm,
-                profile_version,
-                profile_class,
-                colour_space,
-                pcs,
-                date_created,
-                acsp_signature,
-                primary_signature,
-                profile_flag,
-                device_manufacturer,
-                device_model,
-                device_attributes,
-                rendering_intent,
-                xyz_nums,
-                profile_creator,
-                profile_id,
-                spectral_pcs,
-                spectral_wavelength,
-                bi_spectral_wavelength,
-                mcs_signature,
-                profile_sub_class,
-                reserved,
-            },
-        ))
+        Ok(Self {
+            size,
+            preferred_cmm,
+            profile_version,
+            profile_class,
+            colour_space,
+            pcs,
+            date_created,
+            acsp_signature,
+            primary_signature,
+            profile_flag,
+            device_manufacturer,
+            device_model,
+            device_attributes,
+            rendering_intent,
+            xyz_nums,
+            profile_creator,
+            profile_id,
+            spectral_pcs,
+            spectral_wavelength,
+            bi_spectral_wavelength,
+            mcs_signature,
+            profile_sub_class,
+            reserved,
+        })
     }
 }
 
 impl IccProfileData {
     /// Try to parse the profile
     pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, String> {
-        let (buffer, header) = IccProfileHeader::try_parse(binary_file)?;
-        let (mut buffer, tag_table_len) = read_u32(buffer, false)?;
+        let mut stream = Stream::from_buffer(binary_file);
+        let header = IccProfileHeader::try_parse(&mut stream)?;
+        let tag_table_len = stream.read_be::<u32>()?;
         let mut tags = Vec::new();
         let tags_table_end = (tag_table_len as usize).saturating_mul(12);
         for _idx in (0..tags_table_end).step_by(12) {
-            let (buff, signature) = read_buffer::<4>(buffer)?;
+            let signature = stream.read::<[u8; 4]>()?;
             let signature = TagSignature(signature);
-            buffer = buff;
-            let (buff, offset) = read_u32(buffer, false)?;
-            buffer = buff;
-            let (buff, length) = read_u32(buffer, false)?;
-            buffer = buff;
+            let offset = stream.read_be::<u32>()?;
+            let length = stream.read_be::<u32>()?;
             let start = offset as usize;
             let end = offset as usize + length as usize;
             let inner = match binary_file.get(start..end) {
                 Some(tag_section) if &tag_section[0..4] == b"mluc" => {
-                    match MultiLocalizedUnicodeData::try_parse(&tag_section[4..]) {
-                        Ok((buff, mluc)) => InnerTag::MultiLocalizedUnicode(mluc),
-                        Err(err) => InnerTag::ParsingError(err.to_string()),
+                    let mut stream = Stream::from_buffer(&tag_section[4..]);
+                    match MultiLocalizedUnicodeData::try_parse(&mut stream) {
+                        Ok(mluc) => InnerTag::MultiLocalizedUnicode(mluc),
+                        Err(err) => InnerTag::ParsingError(err),
                     }
                 }
                 _ => InnerTag::Unknown,
