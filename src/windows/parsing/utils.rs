@@ -154,6 +154,14 @@ impl<'a> Stream<'a> {
         Some(output)
     }
 
+    pub fn advance_by(&mut self, len: usize) -> Result<(), String> {
+        if self.pos >= self.end {
+            return Err("Cannot advance_by - no lon enough".into());
+        }
+        self.pos += len;
+        Ok(())
+    }
+
     pub fn hex(&mut self, n: usize) -> Option<String> {
         const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -300,7 +308,7 @@ macro_rules! define_type {
 
         #[derive(Debug)]
         pub struct $type_name {
-            pub pos: usize,
+            pub pos: StartAndSize,
             pub inner: InnerType,
         }
 
@@ -316,13 +324,13 @@ macro_rules! define_type {
             pub fn try_parse_from_code(
                 reader: &mut Stream<'_>,
                 code: $repr,
-                pos: usize,
+                pl: StartAndSize,
             ) -> Result<Self, String> {
                 match code {
                     $(
                         $value => {
                             Ok(Self {
-                                pos,
+                                pos: pl,
                                 inner: InnerType::$variant $(
                                     (<$inner>::try_parse(reader)?)
                                 )?,
@@ -368,11 +376,8 @@ macro_rules! define_type {
                 ui.horizontal(|ui| {
                     ui.label(self.name());
                     ui.label(format!("(0x{:02x})", self.repr()));
-                    if ui.button("Show").clicked() {
-                        let start = self.pos;
-                        let size = std::mem::size_of::<$repr>();
-                        let end = (start + size).saturating_sub(1);
-                        range = Some(start..=end)
+                    if let Some(r) = self.pos.ui(ui) {
+                        range = Some(r);
                     }
                 });
                 match &self.inner {

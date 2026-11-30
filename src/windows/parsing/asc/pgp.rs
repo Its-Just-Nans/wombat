@@ -567,53 +567,50 @@ define_type! {
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) struct RsaKey {
-    n: (StartPosition, usize),
-    e: (StartPosition, usize),
+    n: StartAndSize,
+    e: StartAndSize,
 }
 
 impl RsaKey {
     /// Try to parse
-    fn try_parse(s: &mut Stream<'_>) -> Result<Self, &'static str> {
+    fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
         let n_pos = s.pos;
         let n_size = s.uint16().ok_or("Cannot")?;
         let n_size = ((n_size + 7) as f32 / 8.0).floor() as usize;
-        let n = s.hex(n_size).ok_or("Cannot")?;
+        s.advance_by(n_size)?;
         let e_pos = s.pos;
         let e_size = s.uint16().ok_or("Cannot")?;
         let e_size = ((e_size + 7) as f32 / 8.0).floor() as usize;
-        let e = s.hex(n_size).ok_or("Cannot")?;
+        s.advance_by(n_size)?;
         Ok(Self {
-            n: (n_pos, n_size),
-            e: (e_pos, e_size),
+            n: StartAndSize::new(n_pos, n_size + 2),
+            e: StartAndSize::new(e_pos, e_size + 2),
         })
     }
 
+    /// Show ui
     fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
         ui.horizontal(|ui| {
             ui.label("n");
             if ui.button("Show length").clicked() {
-                let start = self.n.0;
+                let start = self.n.pos;
                 let end = start + 1;
                 range = Some(start..=end);
             }
-            if ui.button("Show").clicked() {
-                let start = self.n.0 + 2;
-                let end = start + self.n.1.saturating_sub(1);
-                range = Some(start..=end);
+            if let Some(r) = self.n.ui_with_offset(ui, 2) {
+                range = Some(r);
             }
         });
         ui.horizontal(|ui| {
             ui.label("e");
             if ui.button("Show length").clicked() {
-                let start = self.e.0;
+                let start = self.e.pos;
                 let end = start + 1;
                 range = Some(start..=end);
             }
-            if ui.button("Show").clicked() {
-                let start = self.e.0 + 2;
-                let end = start + self.e.1.saturating_sub(1);
-                range = Some(start..=end);
+            if let Some(r) = self.e.ui_with_offset(ui, 2) {
+                range = Some(r);
             }
         });
         range
@@ -621,6 +618,34 @@ impl RsaKey {
 }
 
 type StartPosition = usize;
+
+#[derive(Debug)]
+pub struct StartAndSize {
+    /// position
+    pos: usize,
+    /// length
+    len: usize,
+}
+
+impl StartAndSize {
+    /// New
+    fn new(pos: usize, len: usize) -> Self {
+        Self { pos, len }
+    }
+    /// Show ui
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        self.ui_with_offset(ui, 0)
+    }
+    /// Show ui with offset
+    fn ui_with_offset(&self, ui: &mut egui::Ui, offset: usize) -> Option<RangeInclusive<usize>> {
+        if ui.button("Show").clicked() {
+            let start = self.pos.saturating_add(offset);
+            let end = self.pos.saturating_add(self.len).saturating_sub(1);
+            return Some(start..=end);
+        }
+        None
+    }
+}
 
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
@@ -634,15 +659,30 @@ pub(crate) struct PublicKeyPacket {
 
 impl PublicKeyPacket {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn try_parse(stream: &mut Stream<'_>, mut len: usize) -> Result<Self, String> {
         let version = stream.octet().ok_or("Cannot get version")?;
+        len = len.saturating_sub(1);
         if version == 6 || version == 4 || version == 3 {
             let created_at = Timestamp::try_parse(stream)?;
-            let valid_days = if version == 3 { stream.uint16() } else { None };
+            len = len.saturating_sub(4);
+            let valid_days = if version == 3 {
+                let v = stream.uint16();
+                len = len.saturating_sub(2);
+                v
+            } else {
+                None
+            };
             let pos = stream.pos;
             let algorithm = stream.octet().ok_or("Cannot get algo")?;
-            let octet_count = if version == 6 { stream.uint32() } else { None };
-            let key = PublicKey::try_parse_from_code(stream, algorithm, pos)?;
+            let octet_count = if version == 6 {
+                let v = stream.uint32();
+                v
+            } else {
+                None
+            };
+            eprintln!("{} {}", pos, len);
+            let key =
+                PublicKey::try_parse_from_code(stream, algorithm, StartAndSize::new(pos, len))?;
             let public_key_packet = PublicKeyPacket {
                 version,
                 created_at,
@@ -688,10 +728,10 @@ pub(crate) struct PublicKeyEncryptedSessionKey {
     version: u8,
     recipient_field_length: Option<u8>,
     recipient_key_version: Option<u8>,
-    recipient_key_fingerprint: Option<StartPosition>,
+    recipient_key_fingerprint: Option<StartAndSize>,
     recipient_anonymous: Option<bool>,
     public_key_algorithm: u8,
-    encrypted_session_key: StartPosition,
+    encrypted_session_key: StartAndSize,
     key_id: Option<[u8; 8]>,
 }
 
@@ -704,13 +744,13 @@ impl PublicKeyEncryptedSessionKey {
             let (recipient_key_version, recipient_key_fingerprint, recipient_anonymous) =
                 if recipient_field_length > 0 {
                     let recipient_key_version = stream.octet();
-                    let recipient_key_fingerprint = Some(stream.pos);
+                    let recipient_key_fingerprint = Some(StartAndSize::new(stream.pos, 1));
                     (recipient_key_version, recipient_key_fingerprint, None)
                 } else {
                     (None, None, Some(true))
                 };
             let public_key_algorithm = stream.octet().ok_or("error")?;
-            let encrypted_session_key = stream.pos;
+            let encrypted_session_key = StartAndSize::new(stream.pos, 1);
             Ok(Self {
                 version,
                 recipient_field_length: Some(recipient_field_length),
@@ -724,11 +764,7 @@ impl PublicKeyEncryptedSessionKey {
         } else if version == 3 {
             let key_id = stream.bytes::<8>().ok_or("else")?;
             let public_key_algorithm = stream.octet().ok_or("error")?;
-            let encrypted_session_key = if public_key_algorithm == 1 {
-                stream.pos
-            } else {
-                0
-            };
+            let encrypted_session_key = StartAndSize::new(stream.pos, 1);
             Ok(Self {
                 version,
                 recipient_field_length: None,
@@ -745,17 +781,19 @@ impl PublicKeyEncryptedSessionKey {
     }
 
     /// show ui
-    fn ui(&self, ui: &mut egui::Ui) {
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
         ui.label(format!("Version: {}", self.version));
         if self.version == 6 {
             if let Some(len) = self.recipient_field_length {
                 ui.label(format!("Recipient Field length {len}"));
             }
-            if let Some(len) = self.recipient_key_version {
-                ui.label(format!("Recipient Field length {len}"));
+            if let Some(kv) = self.recipient_key_version {
+                ui.label(format!("Recipient key version 0x{kv:02X}"));
             }
-            if let Some(len) = self.recipient_key_fingerprint {
-                ui.label(format!("Recipient Field length {len}"));
+            if let Some(kf) = &self.recipient_key_fingerprint {
+                ui.label("Recipient Key fingerprint ");
+                kf.ui(ui);
             }
             if let Some(ano) = self.recipient_anonymous {
                 ui.label(if ano {
@@ -768,18 +806,23 @@ impl PublicKeyEncryptedSessionKey {
                 "Public Key algorithm: {:02x}",
                 self.public_key_algorithm
             )); // TODO
-            // name
-            ui.label("Encrypted Session key: ");
+        // name
         } else if self.version == 3 {
             if let Some(key) = self.key_id {
-                ui.label(format!("Key Id: {:x?}", key));
+                ui.label(format!("Key Id: {key:02X?}"));
             }
             ui.label(format!(
-                "Public Key algorithm: {:02x}",
+                "Public Key algorithm: 0x{:02X}",
                 self.public_key_algorithm
             )); // TODO name
-            ui.label("Encrypted Session key: ");
         }
+        ui.horizontal(|ui| {
+            ui.label("Encrypted Session key: ");
+            if let Some(e) = self.encrypted_session_key.ui(ui) {
+                range = Some(e);
+            }
+        });
+        range
     }
 }
 
@@ -787,20 +830,20 @@ impl PublicKeyEncryptedSessionKey {
 #[allow(clippy::missing_docs_in_private_items)]
 pub(crate) enum InnerPacket {
     ReservedReally,
-    PublicKeyEncryptedSessionKeyPacket((StartPosition, PublicKeyEncryptedSessionKey)),
+    PublicKeyEncryptedSessionKeyPacket(PublicKeyEncryptedSessionKey),
     SignaturePacket,
     SymmetricKeyEncryptedSessionKeyPacket,
     OnePassSignaturePacket,
     SecretKeyPacket,
-    PublicKeyPacket((StartPosition, PublicKeyPacket)),
+    PublicKeyPacket(PublicKeyPacket),
     SecretSubKeyPacket,
     CompressedDataPacket,
     SymmetricallyEncryptedDataPacket,
     MarkerParket,
     LiteralDataPacket,
     TrustPacket,
-    UserIdPacket((StartPosition, String)),
-    PublicSubkeyPacket((StartPosition, PublicKeyPacket)),
+    UserIdPacket((usize, String)),
+    PublicSubkeyPacket(PublicKeyPacket),
     UserAttributePacket,
     SymEncryptedIntegrityProtectedDataPacket,
     ReservedModif,
@@ -815,15 +858,14 @@ impl InnerPacket {
         let start_pos = stream.pos;
         let res = match tag {
             0 => Self::ReservedReally,
-            1 => Self::PublicKeyEncryptedSessionKeyPacket((
-                start_pos,
-                PublicKeyEncryptedSessionKey::try_parse(stream)?,
-            )),
+            1 => Self::PublicKeyEncryptedSessionKeyPacket(PublicKeyEncryptedSessionKey::try_parse(
+                stream,
+            )?),
             2 => Self::SignaturePacket,
             3 => Self::SymmetricKeyEncryptedSessionKeyPacket,
             4 => Self::OnePassSignaturePacket,
             5 => Self::SecretKeyPacket,
-            6 => Self::PublicKeyPacket((start_pos, PublicKeyPacket::try_parse(stream)?)),
+            6 => Self::PublicKeyPacket(PublicKeyPacket::try_parse(stream, length)?),
             7 => Self::SecretSubKeyPacket,
             8 => Self::CompressedDataPacket,
             9 => Self::SymmetricallyEncryptedDataPacket,
@@ -834,7 +876,7 @@ impl InnerPacket {
                 let user_id = stream.utf8(length).ok_or("Cannot get string")?;
                 Self::UserIdPacket((start_pos, user_id))
             }
-            14 => Self::PublicSubkeyPacket((start_pos, PublicKeyPacket::try_parse(stream)?)),
+            14 => Self::PublicSubkeyPacket(PublicKeyPacket::try_parse(stream, length)?),
             17 => Self::UserAttributePacket,
             18 => Self::SymEncryptedIntegrityProtectedDataPacket,
             19 => Self::ReservedModif,
@@ -882,8 +924,7 @@ impl InnerPacket {
     fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
         match self {
-            Self::PublicKeyPacket((pos, public_key))
-            | Self::PublicSubkeyPacket((pos, public_key)) => {
+            Self::PublicKeyPacket(public_key) | Self::PublicSubkeyPacket(public_key) => {
                 if let Some(r) = public_key.ui(ui) {
                     range = Some(r);
                 }
@@ -901,8 +942,10 @@ impl InnerPacket {
             Self::UnknownPacket => {
                 ui.label("Unknown packet");
             }
-            Self::PublicKeyEncryptedSessionKeyPacket((_, d)) => {
-                d.ui(ui);
+            Self::PublicKeyEncryptedSessionKeyPacket(d) => {
+                if let Some(r) = d.ui(ui) {
+                    range = Some(r);
+                }
             }
             _ => {
                 ui.label("TODO");
