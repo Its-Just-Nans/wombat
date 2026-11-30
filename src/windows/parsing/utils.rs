@@ -67,32 +67,43 @@ pub(crate) fn read_buffer_dyn(buffer: &[u8], size: usize) -> Result<(&[u8], &[u8
 }
 
 #[derive(Debug)]
+pub(crate) struct ParsingError {
+    pub(crate) text: &'static str,
+    pub(crate) pos: usize,
+}
+
+/// Stream of data
+#[derive(Debug)]
 pub(crate) struct Stream<'a> {
+    /// all bytes
     pub bytes: &'a [u8],
-    pub start: usize,
+    // pub start: usize,
+    /// end index
     pub end: usize,
     pub length_headers: Vec<usize>,
+    /// current position
     pub pos: usize,
 }
 
 impl<'a> Stream<'a> {
-    pub fn new(bytes: &'a [u8], start: usize, end: usize) -> Self {
+    /// New a stream
+    pub fn new(bytes: &'a [u8], _start: usize, end: usize) -> Self {
         Self {
             bytes,
-            start,
+            // start,
             end,
             length_headers: Vec::new(),
-            pos: start,
+            pos: 0,
         }
     }
-
-    pub fn remaining(&self) -> usize {
-        self.end.saturating_sub(self.pos)
-    }
-
-    pub fn to_array(&self) -> &[u8] {
-        &self.bytes[self.start..self.end]
-    }
+    //
+    // pub fn remaining(&self) -> usize {
+    //     self.end.saturating_sub(self.pos)
+    // }
+    //
+    // pub fn to_array(&self) -> &[u8] {
+    //     &self.bytes[self.start..self.end]
+    // }
 
     pub fn octet(&mut self) -> Option<u8> {
         if self.pos >= self.end {
@@ -124,59 +135,12 @@ impl<'a> Stream<'a> {
         Some(ret)
     }
 
-    pub fn uint16(&mut self) -> Option<u16> {
-        self.uint(2).map(|v| v as u16)
-    }
-
-    pub fn uint32(&mut self) -> Option<u32> {
-        self.uint(4)
-    }
-
-    pub fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let mut output = [0; N];
-
-        for i in 0..N {
-            let byte = self.octet()?;
-
-            output[i] = byte;
-        }
-
-        Some(output)
-    }
-
-    pub fn hex_dyn(&mut self, n: usize) -> Option<Vec<u8>> {
-        let mut output = Vec::with_capacity(n);
-
-        for _ in 0..n {
-            let byte = self.octet()?;
-
-            output.push(byte);
-        }
-
-        Some(output)
-    }
-
     pub fn advance_by(&mut self, len: usize) -> Result<(), String> {
         if self.pos >= self.end {
             return Err("Cannot advance_by - no lon enough".into());
         }
         self.pos += len;
         Ok(())
-    }
-
-    pub fn hex(&mut self, n: usize) -> Option<String> {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-
-        let mut output = String::with_capacity(n * 2);
-
-        for _ in 0..n {
-            let byte = self.octet()?;
-
-            output.push(HEX[(byte >> 4) as usize] as char);
-            output.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-
-        Some(output)
     }
 
     pub fn utf8(&mut self, n: usize) -> Option<String> {
@@ -187,20 +151,6 @@ impl<'a> Stream<'a> {
         }
 
         String::from_utf8(bytes).ok()
-    }
-
-    pub fn multi_precision_integer(&mut self) -> Option<String> {
-        let bit_length = self.uint16()? as usize;
-        let byte_length = (bit_length + 7) / 8;
-
-        self.hex(byte_length)
-    }
-
-    // RFC 4880 3.7.1.3
-    pub fn iteration_count(&mut self) -> Option<u32> {
-        let c = self.octet()?;
-
-        Some((16 + (c as u32 & 15)) << ((c >> 4) + 6))
     }
 
     // RFC 4880 4.2.2, 5.2.3.1
@@ -247,7 +197,8 @@ impl<'a> Stream<'a> {
             return Some((next + next_jump, count));
         }
 
-        length = self.uint32()? as usize;
+        let a = self.uint(4)?;
+        length = a as usize;
         count += 1;
 
         if mark {
@@ -260,38 +211,40 @@ impl<'a> Stream<'a> {
         Some((length, count))
     }
 
-    pub fn sub_parse<F>(&mut self, n: usize, f: F) -> bool
-    where
-        F: FnOnce(&mut Self),
-    {
-        let old_end = self.end;
-        let old_start = self.start;
+    // pub fn sub_parse<F>(&mut self, n: usize, f: F) -> bool
+    // where
+    //     F: FnOnce(&mut Self),
+    // {
+    //     let old_end = self.end;
+    //     let old_start = self.start;
+    //
+    //     self.start = self.pos;
+    //     self.end = self.pos.saturating_add(n).min(old_end);
+    //
+    //     f(self);
+    //
+    //     let incomplete = self.pos != self.end;
+    //
+    //     if incomplete {
+    //         self.pos = self.end;
+    //     }
+    //
+    //     self.start = old_start;
+    //     self.end = old_end;
+    //
+    //     incomplete
+    // }
 
-        self.start = self.pos;
-        self.end = self.pos.saturating_add(n).min(old_end);
-
-        f(self);
-
-        let incomplete = self.pos != self.end;
-
-        if incomplete {
-            self.pos = self.end;
-        }
-
-        self.start = old_start;
-        self.end = old_end;
-
-        incomplete
-    }
-
+    /// Read
     pub fn read<T: ReadFrom>(&mut self) -> Result<T, String> {
         T::read_from(self)
     }
-
+    /// Read from be
     pub fn read_be<T: ReadFrom>(&mut self) -> Result<T, String> {
         T::read_from_be(self)
     }
 
+    /// Read bytes
     pub fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], String> {
         let end = self.pos.checked_add(N).ok_or("Position overflow")?;
 
@@ -391,7 +344,7 @@ impl DisplayHex for u64 {
 
 impl<const N: usize> DisplayHex for [u8; N] {
     fn display_hex(&self) -> String {
-        self.iter().map(|b| format!("{:02X}", b)).collect()
+        self.iter().map(|b| format!("{b:02X}")).collect()
     }
 }
 

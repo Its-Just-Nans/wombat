@@ -97,7 +97,9 @@ impl PgpRawData {
 /// Timestamp
 #[derive(Debug)]
 pub struct Timestamp {
+    /// position
     pos: StartAndSize,
+    /// date
     date: Option<u32>,
 }
 
@@ -105,7 +107,7 @@ impl Timestamp {
     /// Try to parse
     fn try_parse(stream: &mut Stream<'_>) -> Result<Timestamp, String> {
         let pos = stream.pos;
-        let timestamp = stream.uint32().ok_or("Cannot get time".to_string())?;
+        let timestamp = stream.read_be::<u32>()?;
 
         let date = if timestamp > 0 { Some(timestamp) } else { None };
         Ok(Self {
@@ -171,8 +173,8 @@ impl Packet {
             let size = octet & 0x3;
             let tag = (octet & 0x3c) >> 2;
             let (length, length_size) = match size {
-                2 => (stream.uint32().ok_or("Cannot get len")? as usize, 4),
-                1 => (stream.uint16().ok_or("Cannot get len")? as usize, 2),
+                2 => (stream.read_be::<u32>()? as usize, 4),
+                1 => (stream.read_be::<u16>()? as usize, 2),
                 0 => (stream.octet().ok_or("Cannot get len")? as usize, 1),
                 _ => (0, 0),
             };
@@ -599,11 +601,11 @@ impl RsaKey {
     /// Try to parse
     fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
         let n_pos = s.pos;
-        let n_size = s.uint16().ok_or("Cannot")?;
+        let n_size = s.read_be::<u16>()?;
         let n_size = ((n_size + 7) as f32 / 8.0).floor() as usize;
         s.advance_by(n_size)?;
         let e_pos = s.pos;
-        let e_size = s.uint16().ok_or("Cannot")?;
+        let e_size = s.read_be::<u16>()?;
         let e_size = ((e_size + 7) as f32 / 8.0).floor() as usize;
         s.advance_by(n_size)?;
         Ok(Self {
@@ -658,14 +660,14 @@ impl PublicKeyPacket {
         if version.value == 6 || version.value == 4 || version.value == 3 {
             let created_at = Timestamp::try_parse(stream)?;
             let valid_days = if version.value == 3 {
-                stream.uint16()
+                Some(stream.read_be::<u16>()?)
             } else {
                 None
             };
             let pos = stream.pos;
             let algorithm = stream.octet().ok_or("Cannot get algo")?;
             let octet_count = if version.value == 6 {
-                stream.uint32()
+                Some(stream.read_be::<u32>()?)
             } else {
                 None
             };
