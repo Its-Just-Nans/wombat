@@ -502,7 +502,7 @@ fn show_chunk_details(
                 let start_data = start.saturating_add(pre_data_len);
                 let end_data = end.saturating_sub(4);
                 if let Some(buffer) = binary_file.get(start_data..=end_data) {
-                    if compression == 1 {
+                    if compression == 0 {
                         ui.horizontal(|ui| {
                             if ui.button("Show profile data").clicked() {
                                 return_range = Some(start_data..=end_data);
