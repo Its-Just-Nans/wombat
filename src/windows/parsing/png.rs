@@ -1,9 +1,12 @@
 //! PNG
 
-use bladvak::eframe::egui::{self, CollapsingHeader};
-use std::ops::RangeInclusive;
+use bladvak::{
+    ErrorManager,
+    eframe::egui::{self, CollapsingHeader},
+};
+use std::{ops::RangeInclusive, path::PathBuf};
 
-use crate::windows::parsing::utils::Stream;
+use crate::{document::Document, utils::decode_zlib, windows::parsing::utils::Stream};
 
 /// png chunk
 #[derive(Debug)]
@@ -145,8 +148,9 @@ impl PngDataViewer {
         ui: &mut egui::Ui,
         png_data: &PngData,
         binary_file: &[u8],
-    ) -> Option<RangeInclusive<usize>> {
-        show_png_chunks(ui, self, png_data, binary_file)
+        error_manager: &mut ErrorManager,
+    ) -> (Option<RangeInclusive<usize>>, Option<Document>) {
+        show_png_chunks(ui, self, png_data, binary_file, error_manager)
     }
 }
 
@@ -170,7 +174,9 @@ pub fn show_png_chunks(
     png_data_viewer: &mut PngDataViewer,
     png_data: &PngData,
     binary_file: &[u8],
-) -> Option<RangeInclusive<usize>> {
+    error_manager: &mut ErrorManager,
+) -> (Option<RangeInclusive<usize>>, Option<Document>) {
+    let mut doc = None;
     let mut return_range = None;
 
     ui.horizontal(|ui| {
@@ -186,13 +192,17 @@ pub fn show_png_chunks(
         ui.checkbox(&mut png_data_viewer.details, "Show details");
     });
     if png_data_viewer.details {
-        if let Some(rr) = show_png_chunks_details(ui, png_data, binary_file) {
-            return_range = Some(rr);
+        let (op_range, op_doc) = show_png_chunks_details(ui, png_data, binary_file, error_manager);
+        if let Some(d) = op_doc {
+            doc = Some(d);
+        }
+        if let Some(r) = op_range {
+            return_range = Some(r);
         }
     } else if let Some(rr) = show_png_chunks_grid(ui, png_data) {
         return_range = Some(rr);
     }
-    return_range
+    (return_range, doc)
 }
 
 /// Show png chunks
@@ -261,7 +271,8 @@ pub(crate) fn show_png_chunks_details(
     ui: &mut egui::Ui,
     png_data: &PngData,
     binary_file: &[u8],
-) -> Option<RangeInclusive<usize>> {
+    error_manager: &mut ErrorManager,
+) -> (Option<RangeInclusive<usize>>, Option<Document>) {
     let color_type = png_data.chunks.first().and_then(|c| {
         if c.chunk_type == "IHDR" {
             return binary_file
@@ -270,6 +281,7 @@ pub(crate) fn show_png_chunks_details(
         }
         None
     });
+    let mut doc = None;
     let mut return_range = None;
     for (index, one_chunk) in png_data.chunks.iter().enumerate() {
         let PngChunk {
@@ -320,9 +332,16 @@ pub(crate) fn show_png_chunks_details(
                     return_range = Some(range);
                 }
             });
-        show_chunk_details(ui, binary_file, one_chunk, color_type);
+        let (op_range, op_doc) =
+            show_chunk_details(ui, binary_file, one_chunk, color_type, error_manager);
+        if let Some(d) = op_doc {
+            doc = Some(d);
+        }
+        if let Some(r) = op_range {
+            return_range = Some(r);
+        }
     }
-    return_range
+    (return_range, doc)
 }
 
 /// show chunk details
@@ -332,7 +351,10 @@ fn show_chunk_details(
     binary_file: &[u8],
     chunk: &PngChunk,
     color_type: Option<u8>,
-) {
+    error_manager: &mut ErrorManager,
+) -> (Option<RangeInclusive<usize>>, Option<Document>) {
+    let mut doc = None;
+    let mut return_range = None;
     let PngChunk {
         chunk_type,
         start,
@@ -474,6 +496,36 @@ fn show_chunk_details(
                     return;
                 };
                 ui.label(format!("Compression: 0x{compression:02X}"));
+                let pre_data_len = 8_usize
+                    .saturating_add(profile_name.len() + 1)
+                    .saturating_add(1);
+                let start_data = start.saturating_add(pre_data_len);
+                let end_data = end.saturating_sub(4);
+                if let Some(buffer) = binary_file.get(start_data..=end_data) {
+                    if compression == 1 {
+                        ui.horizontal(|ui| {
+                            if ui.button("Show profile data").clicked() {
+                                return_range = Some(start_data..=end_data);
+                            }
+                            if ui.button("Decode zlib in new doc").clicked() {
+                                match decode_zlib(buffer) {
+                                    Ok(mut d) => {
+                                        d.filename = PathBuf::from("png_icc_profile.icc");
+                                        doc = Some(d);
+                                    }
+                                    Err(err) => {
+                                        error_manager.add_error(err);
+                                    }
+                                }
+                            }
+                        });
+                    } else {
+                        ui.label("Compression unknown");
+                    }
+                } else {
+                    ui.label("Cannot get profile data");
+                }
             });
     }
+    (return_range, doc)
 }

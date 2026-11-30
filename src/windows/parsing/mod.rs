@@ -225,7 +225,9 @@ impl WombatApp {
         }
         let parsing_cache = &mut document.windows_data.parsing.cache;
         let selection = match parsing_cache {
-            ParsingCache::Png((viewer, data)) => viewer.ui(ui, data, &document.binary_file),
+            ParsingCache::Png((viewer, data)) => {
+                return viewer.ui(ui, data, &document.binary_file, error_manager);
+            }
             ParsingCache::Jpg(data) => data.ui(ui),
             ParsingCache::Xml(data) => data.ui(ui),
             ParsingCache::Cert(data) => data.ui(ui),

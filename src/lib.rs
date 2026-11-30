@@ -36,6 +36,7 @@ mod offset;
 mod panels;
 mod selection;
 mod ui_table;
+mod utils;
 mod windows;
 
 pub use app::WombatApp;

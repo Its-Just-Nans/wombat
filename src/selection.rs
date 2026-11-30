@@ -7,12 +7,15 @@ use bladvak::{
     eframe::egui::{self, Color32, Theme},
 };
 
-use crate::display_settings::Accent;
-use crate::ui_table::ui_table_u16;
 use crate::ui_table::ui_table_u32;
 use crate::ui_table::ui_table_u64;
 use crate::ui_table::ui_table_u128;
 use crate::{WombatApp, document::Document};
+use crate::{display_settings::Accent, utils::decode_zlib};
+use crate::{
+    ui_table::ui_table_u16,
+    utils::{decode_bzip2, decode_gzip},
+};
 
 /// Selection
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
@@ -199,33 +202,33 @@ pub(crate) fn show_selection(
                     let doc = Document::new(selection.to_vec(), PathBuf::from("selected.bin"));
                     new_doc = Some(doc);
                 }
-                if ui.button("Decompress gzip in new document").clicked() {
-                    use flate2::read::GzDecoder;
-                    use std::io::Read;
-                    let mut d = GzDecoder::new(selection);
-                    let mut buff = Vec::new();
-                    match d.read_to_end(&mut buff) {
-                        Ok(_res) => {
-                            let doc = Document::new(buff, PathBuf::from("selected_ungzip.bin"));
+                if ui.button("Decompress zlib in new document").clicked() {
+                    match decode_zlib(selection) {
+                        Ok(doc) => {
                             new_doc = Some(doc);
                         }
                         Err(err) => {
-                            error_manager.add_error(format!("Failed to Gzip selection: {err}"));
+                            error_manager.add_error(err);
+                        }
+                    }
+                }
+                if ui.button("Decompress gzip in new document").clicked() {
+                    match decode_gzip(selection) {
+                        Ok(doc) => {
+                            new_doc = Some(doc);
+                        }
+                        Err(err) => {
+                            error_manager.add_error(err);
                         }
                     }
                 }
                 if ui.button("Decompress bzip2 in new document").clicked() {
-                    use bzip2::read::BzDecoder;
-                    use std::io::Read;
-                    let mut d = BzDecoder::new(selection);
-                    let mut buff = Vec::new();
-                    match d.read_to_end(&mut buff) {
-                        Ok(_res) => {
-                            let doc = Document::new(buff, PathBuf::from("selected_unbzip2.bin"));
+                    match decode_bzip2(selection) {
+                        Ok(doc) => {
                             new_doc = Some(doc);
                         }
                         Err(err) => {
-                            error_manager.add_error(format!("Failed to bzip2 selection: {err}"));
+                            error_manager.add_error(err);
                         }
                     }
                 }

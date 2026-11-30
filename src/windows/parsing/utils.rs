@@ -460,7 +460,7 @@ macro_rules! define_type {
                         $(
                              $value => $name,
                         )*
-                        _ => "Unkown"
+                        _ => "Unknown"
                     }
                 }
 
