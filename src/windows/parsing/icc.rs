@@ -1,6 +1,8 @@
 //! ICC profile
 //!
 //! <https://www.color.org/icc_specs2/>
+//! <https://media.color.org/icc1-2022.pdf>
+//! <https://archive.color.org/specification/ICC.2-2023.pdf>
 
 use std::{fmt::Display, ops::RangeInclusive};
 
