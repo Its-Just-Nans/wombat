@@ -8,7 +8,10 @@ use std::{fmt::Display, ops::RangeInclusive};
 
 use bladvak::eframe::egui::{self, Id, collapsing_header::CollapsingState};
 
-use crate::windows::parsing::{icc::InnerTag::ParsingError, utils::Stream};
+use crate::windows::parsing::{
+    icc::InnerTag::ParsingError,
+    utils::{ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct},
+};
 
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
@@ -21,16 +24,23 @@ struct DateTimeNumber {
     seconds: u16,
 }
 
-impl DateTimeNumber {
-    fn parse(buffer: [u8; 12]) -> Self {
-        Self {
+impl ReadFrom for DateTimeNumber {
+    fn read_from(s: &mut Stream<'_>) -> Result<Self, String> {
+        let buffer = s.read::<[u8; 12]>()?;
+        Ok(Self {
             year: u16::from_be_bytes([buffer[0], buffer[1]]),
             month: u16::from_be_bytes([buffer[2], buffer[3]]),
             day: u16::from_be_bytes([buffer[4], buffer[5]]),
             hours: u16::from_be_bytes([buffer[6], buffer[7]]),
             minutes: u16::from_be_bytes([buffer[8], buffer[9]]),
             seconds: u16::from_be_bytes([buffer[10], buffer[11]]),
-        }
+        })
+    }
+}
+
+impl Display for DateTimeNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self)
     }
 }
 
@@ -65,9 +75,11 @@ enum ColourSpace {
     Unknown([u8; 4]),
 }
 
-impl ColourSpace {
-    fn parse(buffer: [u8; 4]) -> Self {
-        match &buffer {
+impl ReadFrom for ColourSpace {
+    /// Try parse
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let colour_space = stream.read::<[u8; 4]>()?;
+        let res = match &colour_space {
             b"XYZ " => Self::Xyz,
             b"Lab " => Self::Lab,
             b"Luv " => Self::Luv,
@@ -93,8 +105,9 @@ impl ColourSpace {
             b"DCLR" => Self::ClrD,
             b"ECLR" => Self::ClrE,
             b"FCLR" => Self::ClrF,
-            _ => Self::Unknown(buffer),
-        }
+            _ => Self::Unknown(colour_space),
+        };
+        Ok(res)
     }
 }
 
@@ -148,6 +161,16 @@ impl Display for TagSignature {
             "{}{}{}{}",
             self.0[0] as char, self.0[1] as char, self.0[2] as char, self.0[3] as char
         )
+    }
+}
+
+impl ReadFrom for TagSignature {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let acsp_signature = stream.read::<[u8; 4]>()?;
+        if &acsp_signature != b"acsp" {
+            return Err("Incorrect acsp signature".to_string());
+        }
+        Ok(Self(acsp_signature))
     }
 }
 
@@ -275,104 +298,179 @@ pub(crate) struct IccProfileData {
 
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
-pub(crate) struct IccProfileHeader {
-    size: u32,
-    preferred_cmm: [u8; 4],
-    profile_version: u32,
-    profile_class: [u8; 4],
-    colour_space: ColourSpace,
-    pcs: [u8; 4],
-    date_created: DateTimeNumber,
-    acsp_signature: TagSignature,
-    primary_signature: [u8; 4],
-    profile_flag: u32,
-    device_manufacturer: [u8; 4],
-    device_model: [u8; 4],
-    device_attributes: u64,
-    rendering_intent: u32,
-    xyz_nums: [u8; 12],
-    profile_creator: [u8; 4],
-    profile_id: [u8; 16],
-    spectral_pcs: [u8; 4],
-    spectral_wavelength: [u8; 6],
-    bi_spectral_wavelength: [u8; 6],
-    mcs_signature: u32,
-    profile_sub_class: [u8; 4],
-    reserved: u32,
+pub enum IccVersion {
+    Two,
+    TwoDotOne,
+    TwoDotFour,
+    Four,
+    FourDotTwo,
+    FourDotThree,
+    FourDotFour,
+    Unkown(u32),
 }
 
-impl IccProfileHeader {
-    /// Try to parse the profile
-    pub(crate) fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
-        let size = s.read_be::<u32>()?;
-        if (size as usize) != s.end {
-            return Err("Incorrect length of ICC profile".to_string());
+impl IccVersion {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Two => "2.0",
+            Self::TwoDotOne => "2.1",
+            Self::TwoDotFour => "2.4",
+            Self::Four => "4.0",
+            Self::FourDotTwo => "4.2",
+            Self::FourDotThree => "4.3",
+            Self::FourDotFour => "4.4",
+            Self::Unkown(_s) => "Unkown",
         }
-        let preferred_cmm = s.read::<[u8; 4]>()?;
-        let profile_version = s.read_be::<u32>()?;
-        let profile_class = s.read::<[u8; 4]>()?;
-        let colour_space = s.read::<[u8; 4]>()?;
-        let colour_space = ColourSpace::parse(colour_space);
-        let pcs = s.read::<[u8; 4]>()?;
-        let date_created = s.read::<[u8; 12]>()?;
-        let date_created = DateTimeNumber::parse(date_created);
-        let acsp_signature = s.read::<[u8; 4]>()?;
-        if &acsp_signature != b"acsp" {
-            return Err("Incorrect acsp signature".to_string());
-        }
-        let acsp_signature = TagSignature(acsp_signature);
-
-        let primary_signature = s.read::<[u8; 4]>()?;
-        let profile_flag = s.read_be::<u32>()?;
-        let device_manufacturer = s.read::<[u8; 4]>()?;
-        let device_model = s.read::<[u8; 4]>()?;
-        let device_attributes = s.read_be::<u64>()?;
-        let rendering_intent = s.read_be::<u32>()?;
-        let xyz_nums = s.read::<[u8; 12]>()?;
-        let profile_creator = s.read::<[u8; 4]>()?;
-        let profile_id = s.read::<[u8; 16]>()?;
-        let spectral_pcs = s.read::<[u8; 4]>()?;
-        let spectral_wavelength = s.read::<[u8; 6]>()?;
-        let bi_spectral_wavelength = s.read::<[u8; 6]>()?;
-        let mcs_signature = s.read_be::<u32>()?;
-        let profile_sub_class = s.read::<[u8; 4]>()?;
-        let reserved = s.read_be::<u32>()?;
-        if reserved != 0 {
-            return Err("Reserved should be 0".to_string());
-        }
-        Ok(Self {
-            size,
-            preferred_cmm,
-            profile_version,
-            profile_class,
-            colour_space,
-            pcs,
-            date_created,
-            acsp_signature,
-            primary_signature,
-            profile_flag,
-            device_manufacturer,
-            device_model,
-            device_attributes,
-            rendering_intent,
-            xyz_nums,
-            profile_creator,
-            profile_id,
-            spectral_pcs,
-            spectral_wavelength,
-            bi_spectral_wavelength,
-            mcs_signature,
-            profile_sub_class,
-            reserved,
-        })
     }
 }
+
+impl ReadFrom for IccVersion {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let v = stream.read_be::<u32>()?;
+        let res = match v {
+            0x0200_0000 => Self::Two,
+            0x0210_0000 => Self::TwoDotOne,
+            0x0240_0000 => Self::TwoDotFour,
+            0x0400_0000 => Self::Four,
+            0x0420_0000 => Self::FourDotTwo,
+            0x0430_0000 => Self::FourDotThree,
+            0x0440_0000 => Self::FourDotFour,
+            _ => Self::Unkown(v),
+        };
+        Ok(res)
+    }
+}
+
+impl Display for IccVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name())
+    }
+}
+
+parsed_struct! {
+    IccProfileHeader {
+        field = size: U32Be
+        check = check_size
+
+        field = preferred_cmm: [u8; 4]
+        ui = ui_hex
+
+        field = profile_version: IccVersion
+        field = profile_class: [u8; 4]
+        ui = ui_hex
+
+        field = colour_space: ColourSpace
+        field = pcs: [u8; 4]
+        ui = ui_hex
+
+        field = date_created: DateTimeNumber
+        field = acsp_signature: TagSignature
+        field = primary_signature: [u8; 4]
+        ui = ui_hex
+
+        field = profile_flag: U32Be
+        field = device_manufacturer: [u8; 4]
+        ui = ui_hex
+
+        field = device_model: [u8; 4]
+        ui = ui_hex
+
+        field = device_attributes: U64Be
+        field = rendering_intent: U32Be
+        field = xyz_nums: [u8; 12]
+        ui = ui_hex
+
+        field = profile_creator: [u8; 4]
+        ui = ui_hex
+
+        field = profile_id: [u8; 16]
+        ui = ui_hex
+
+        field = spectral_pcs: [u8; 4]
+        ui = ui_hex
+
+        field = spectral_wavelength: [u8; 6]
+        ui = ui_hex
+
+        field = bi_spectral_wavelength: [u8; 6]
+        ui = ui_hex
+
+        field = mcs_signature: U32Be
+        field = profile_sub_class: [u8; 4]
+        ui = ui_hex
+
+        field = reserved: U32Be
+    }
+}
+
+fn check_size(v: &StartAndValue<U32Be>, stream: &mut Stream<'_>) -> Result<(), String> {
+    if (v.value.0 as usize) != stream.end {
+        eprintln!("{v:?} {:?}", stream.end);
+        return Err("Incorrect length of ICC profile".to_string());
+    }
+    Ok(())
+}
+//     /// Try to parse the profile
+//     pub(crate) fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
+//         let size = StartAndValue::try_parse_be(s)?;
+//         let preferred_cmm = StartAndValue::try_parse(s)?;
+//         let profile_version = StartAndValue::try_parse_be(s)?;
+//         let profile_class = StartAndValue::try_parse(s)?;
+//         let colour_space = StartAndValue::try_parse(s)?;
+//         let pcs = StartAndValue::try_parse(s)?;
+//         let date_created = StartAndValue::try_parse(s)?;
+//         let acsp_signature = StartAndValue::try_parse(s)?;
+//         let primary_signature = StartAndValue::try_parse(s)?;
+//         let profile_flag = StartAndValue::try_parse_be(s)?;
+//         let device_manufacturer = StartAndValue::try_parse(s)?;
+//         let device_model = StartAndValue::try_parse(s)?;
+//         let device_attributes = StartAndValue::try_parse_be(s)?;
+//         let rendering_intent = StartAndValue::try_parse_be(s)?;
+//         let xyz_nums = StartAndValue::try_parse(s)?;
+//         let profile_creator = StartAndValue::try_parse(s)?;
+//         let profile_id = StartAndValue::try_parse(s)?;
+//         let spectral_pcs = StartAndValue::try_parse(s)?;
+//         let spectral_wavelength = StartAndValue::try_parse(s)?;
+//         let bi_spectral_wavelength = StartAndValue::try_parse(s)?;
+//         let mcs_signature = StartAndValue::try_parse(s)?;
+//         let profile_sub_class = StartAndValue::try_parse(s)?;
+//         let reserved = StartAndValue::try_parse_be(s)?;
+//         if reserved.value != 0 {
+//             return Err("Reserved should be 0".to_string());
+//         }
+//         Ok(Self {
+//             size,
+//             preferred_cmm,
+//             profile_version,
+//             profile_class,
+//             colour_space,
+//             pcs,
+//             date_created,
+//             acsp_signature,
+//             primary_signature,
+//             profile_flag,
+//             device_manufacturer,
+//             device_model,
+//             device_attributes,
+//             rendering_intent,
+//             xyz_nums,
+//             profile_creator,
+//             profile_id,
+//             spectral_pcs,
+//             spectral_wavelength,
+//             bi_spectral_wavelength,
+//             mcs_signature,
+//             profile_sub_class,
+//             reserved,
+//         })
+//     }
+// }
 
 impl IccProfileData {
     /// Try to parse the profile
     pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, String> {
         let mut stream = Stream::from_buffer(binary_file);
-        let header = IccProfileHeader::try_parse(&mut stream)?;
+        let header = IccProfileHeader::read_from(&mut stream)?;
         let tag_table_len = stream.read_be::<u32>()?;
         let mut tags = Vec::new();
         let tags_table_end = (tag_table_len as usize).saturating_mul(12);
@@ -384,7 +482,7 @@ impl IccProfileData {
             let start = offset as usize;
             let end = offset as usize + length as usize;
             let inner = match binary_file.get(start..end) {
-                Some(tag_section) if &tag_section[0..4] == b"mluc" => {
+                Some(tag_section) if tag_section.get(0..4) == Some(b"mluc") => {
                     let mut stream = Stream::from_buffer(&tag_section[4..]);
                     match MultiLocalizedUnicodeData::try_parse(&mut stream) {
                         Ok(mluc) => InnerTag::MultiLocalizedUnicode(mluc),
@@ -406,8 +504,10 @@ impl IccProfileData {
 
     /// Show ui
     pub(crate) fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
-        ui.label(format!("{:#x?}", self.header));
         let mut range = None;
+        if let Some(r) = self.header.ui(ui) {
+            range = Some(r);
+        }
         if self.tags.is_empty() {
             ui.label("No tags");
         } else {

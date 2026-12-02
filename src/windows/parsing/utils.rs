@@ -1,5 +1,8 @@
 //! Utils functions for parsing
 
+#![allow(unused)]
+
+use bladvak::eframe::egui;
 use std::{fmt::Display, ops::RangeInclusive};
 
 #[derive(Debug)]
@@ -185,6 +188,11 @@ impl<'a> Stream<'a> {
     pub fn read<T: ReadFrom>(&mut self) -> Result<T, String> {
         T::read_from(self)
     }
+
+    /// Read from le
+    pub fn read_le<T: ReadFromLe>(&mut self) -> Result<T, String> {
+        T::read_from_le(self)
+    }
     /// Read from be
     pub fn read_be<T: ReadFromBe>(&mut self) -> Result<T, String> {
         T::read_from_be(self)
@@ -238,8 +246,36 @@ impl<'a> Stream<'a> {
     }
 }
 
+macro_rules! define_newtypes {
+    ($($name:ident($inner:ty)),* $(,)?) => {
+        $(
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub(crate) struct $name(pub(crate) $inner);
+
+            impl Display for $name {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    write!(f, "{}", self.0)
+                }
+            }
+        )*
+    };
+}
+
+define_newtypes! {
+    U16Le(u16),
+    U16Be(u16),
+    U32Le(u32),
+    U32Be(u32),
+    U64Le(u64),
+    U64Be(u64),
+}
+
 pub(crate) trait ReadFrom: Sized {
     fn read_from(stream: &mut Stream<'_>) -> Result<Self, String>;
+}
+
+pub(crate) trait ReadFromLe: Sized {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String>;
 }
 pub(crate) trait ReadFromBe: Sized {
     fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String>;
@@ -250,15 +286,15 @@ impl ReadFrom for u8 {
         Ok(stream.read_bytes::<1>()?[0])
     }
 }
-impl ReadFromBe for u8 {
-    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
-        Ok(stream.read_bytes::<1>()?[0])
+
+impl ReadFromLe for u16 {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(u16::from_le_bytes(stream.read_bytes::<2>()?))
     }
 }
-
-impl ReadFrom for u16 {
+impl ReadFrom for U16Le {
     fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
-        Ok(u16::from_le_bytes(stream.read_bytes::<2>()?))
+        Ok(Self(u16::from_le_bytes(stream.read_bytes::<2>()?)))
     }
 }
 impl ReadFromBe for u16 {
@@ -266,10 +302,20 @@ impl ReadFromBe for u16 {
         Ok(u16::from_be_bytes(stream.read_bytes::<2>()?))
     }
 }
-
-impl ReadFrom for u32 {
+impl ReadFrom for U16Be {
     fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(Self(u16::from_be_bytes(stream.read_bytes::<2>()?)))
+    }
+}
+
+impl ReadFromLe for u32 {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
         Ok(u32::from_le_bytes(stream.read_bytes::<4>()?))
+    }
+}
+impl ReadFrom for U32Le {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(Self(u32::from_le_bytes(stream.read_bytes::<4>()?)))
     }
 }
 impl ReadFromBe for u32 {
@@ -278,14 +324,31 @@ impl ReadFromBe for u32 {
     }
 }
 
-impl ReadFrom for u64 {
+impl ReadFrom for U32Be {
     fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(Self(u32::from_be_bytes(stream.read_bytes::<4>()?)))
+    }
+}
+
+impl ReadFromLe for u64 {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
         Ok(u64::from_le_bytes(stream.read_bytes::<8>()?))
     }
 }
+impl ReadFrom for U64Le {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(Self(u64::from_le_bytes(stream.read_bytes::<8>()?)))
+    }
+}
+
 impl ReadFromBe for u64 {
     fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
         Ok(u64::from_be_bytes(stream.read_bytes::<8>()?))
+    }
+}
+impl ReadFrom for U64Be {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+        Ok(Self(u64::from_be_bytes(stream.read_bytes::<8>()?)))
     }
 }
 
@@ -381,7 +444,18 @@ impl<T: ReadFrom> StartAndValue<T> {
         Ok(Self { pos, value })
     }
 }
+
+impl<T: ReadFromLe> StartAndValue<T> {
+    /// Parse from le
+    pub(crate) fn try_parse_le(stream: &mut Stream<'_>) -> Result<Self, String> {
+        let pos = stream.pos;
+        let value = stream.read_le::<T>()?;
+        Ok(Self { pos, value })
+    }
+}
+
 impl<T: ReadFromBe> StartAndValue<T> {
+    /// Parse from be
     pub(crate) fn try_parse_be(stream: &mut Stream<'_>) -> Result<Self, String> {
         let pos = stream.pos;
         let value = stream.read_be::<T>()?;
@@ -596,5 +670,109 @@ macro_rules! define_type {
         InnerType::$variant
     };
 }
-use bladvak::eframe::egui;
 pub(crate) use define_type;
+
+macro_rules! parsed_struct {
+    // ---- Start a new field, or finish -------------------------------------
+        (@field $name:ident [$($done:tt)*] field = $f:ident : $($rest:tt)*) => {
+            parsed_struct!(@ty $name [$($done)*] $f [] $($rest)*);
+        };
+        (@field $name:ident [$($done:tt)*]) => {
+            parsed_struct!(@emit $name [$($done)*]);
+        };
+
+        // ---- Collect the type's tokens until `name`, `ui`, `check`, `field` or the end
+        // Defaults: ui = ui_numeric, no check, name = stringify!(field ident).
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*] name $($rest:tt)*) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [ui_numeric] [] [stringify!($f)] name $($rest)*);
+        };
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*] ui $($rest:tt)*) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [ui_numeric] [] [stringify!($f)] ui $($rest)*);
+        };
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*] check $($rest:tt)*) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [ui_numeric] [] [stringify!($f)] check $($rest)*);
+        };
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*] field $($rest:tt)*) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [ui_numeric] [] [stringify!($f)] field $($rest)*);
+        };
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*]) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [ui_numeric] [] [stringify!($f)]);
+        };
+        (@ty $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*] $next:tt $($rest:tt)*) => {
+            parsed_struct!(@ty $name [$($d)*] $f [$($ty)* $next] $($rest)*);
+        };
+
+        // ---- Optional `name = ...` / `ui = ...` / `check = ...` (any order) ----
+        (@opts $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*]
+            [$ui:ident] [$($c:ident)?] [$($n:tt)*]
+            name = $nn:literal $($rest:tt)*
+        ) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [$ui] [$($c)?] [$nn] $($rest)*);
+        };
+        (@opts $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*]
+            [$ui:ident] [$($c:ident)?] [$($n:tt)*]
+            ui = $nu:ident $($rest:tt)*
+        ) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [$nu] [$($c)?] [$($n)*] $($rest)*);
+        };
+        (@opts $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*]
+            [$ui:ident] [$($c:ident)?] [$($n:tt)*]
+            check = $nc:ident $($rest:tt)*
+        ) => {
+            parsed_struct!(@opts $name [$($d)*] $f [$($ty)*] [$ui] [$nc] [$($n)*] $($rest)*);
+        };
+        // Nothing more for this field: store it and go to the next one.
+        (@opts $name:ident [$($d:tt)*] $f:ident [$($ty:tt)*]
+            [$ui:ident] [$($c:ident)?] [$($n:tt)*]
+            $($rest:tt)*
+        ) => {
+            parsed_struct!(@field $name
+                [$($d)* { $f ; [$($ty)*] ; $ui ; [$($c)?] ; [$($n)*] }]
+                $($rest)*
+            );
+        };
+
+        // ---- Emit everything ---------------------------------------------------
+        (@emit $name:ident [$({
+            $f:ident ; [$($ty:tt)*] ; $ui:ident ; [$($c:ident)?] ; [$($n:tt)*]
+        })*]) => {
+        #[derive(Debug)]
+        pub(crate) struct $name {
+            $( $f: StartAndValue<$($ty)*>, )*
+        }
+
+        impl ReadFrom for $name {
+            fn read_from(s: &mut Stream<'_>) -> Result<Self, String> {
+                $(
+                    let $f = StartAndValue::try_parse(s)?;
+                    $( $c(&$f, s)?; )?
+                )*
+                Ok(Self { $($f),* })
+            }
+        }
+
+        impl $name {
+            pub(crate) fn ui(
+                &self,
+                ui: &mut egui::Ui,
+            ) -> Option<std::ops::RangeInclusive<usize>> {
+                let mut range = None;
+                $(
+                    ui.horizontal(|ui| {
+                        ui.label($($n)*);
+                        if let Some(r) = self.$f.$ui(ui) {
+                            range = Some(r);
+                        }
+                    });
+                )*
+                range
+            }
+        }
+    };
+
+    // ---- Entry point (keep last) -------------------------------------------
+    ($name:ident { $($body:tt)* }) => {
+        parsed_struct!(@field $name [] $($body)*);
+    };
+}
+pub(crate) use parsed_struct;
