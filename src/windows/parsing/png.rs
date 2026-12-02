@@ -293,7 +293,7 @@ pub(crate) fn show_png_chunks_details(
             crc_valid,
         } = one_chunk;
 
-        egui::Grid::new(format!("png_chunks_table_{index}"))
+        egui::Grid::new(("png_chunks_table", index))
             .striped(true)
             .show(ui, |ui| {
                 if index == 0 {

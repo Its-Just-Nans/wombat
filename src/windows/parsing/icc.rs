@@ -417,71 +417,24 @@ parsed_struct! {
         ui = ui_hex
 
         field = reserved: U32Be
+        check = check_reserved
     }
 }
 
+/// check size
 fn check_size(v: &StartAndValue<U32Be>, stream: &mut Stream<'_>) -> Result<(), String> {
     if (v.value.0 as usize) != stream.end {
-        eprintln!("{v:?} {:?}", stream.end);
         return Err("Incorrect length of ICC profile".to_string());
     }
     Ok(())
 }
-//     /// Try to parse the profile
-//     pub(crate) fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
-//         let size = StartAndValue::try_parse_be(s)?;
-//         let preferred_cmm = StartAndValue::try_parse(s)?;
-//         let profile_version = StartAndValue::try_parse_be(s)?;
-//         let profile_class = StartAndValue::try_parse(s)?;
-//         let colour_space = StartAndValue::try_parse(s)?;
-//         let pcs = StartAndValue::try_parse(s)?;
-//         let date_created = StartAndValue::try_parse(s)?;
-//         let acsp_signature = StartAndValue::try_parse(s)?;
-//         let primary_signature = StartAndValue::try_parse(s)?;
-//         let profile_flag = StartAndValue::try_parse_be(s)?;
-//         let device_manufacturer = StartAndValue::try_parse(s)?;
-//         let device_model = StartAndValue::try_parse(s)?;
-//         let device_attributes = StartAndValue::try_parse_be(s)?;
-//         let rendering_intent = StartAndValue::try_parse_be(s)?;
-//         let xyz_nums = StartAndValue::try_parse(s)?;
-//         let profile_creator = StartAndValue::try_parse(s)?;
-//         let profile_id = StartAndValue::try_parse(s)?;
-//         let spectral_pcs = StartAndValue::try_parse(s)?;
-//         let spectral_wavelength = StartAndValue::try_parse(s)?;
-//         let bi_spectral_wavelength = StartAndValue::try_parse(s)?;
-//         let mcs_signature = StartAndValue::try_parse(s)?;
-//         let profile_sub_class = StartAndValue::try_parse(s)?;
-//         let reserved = StartAndValue::try_parse_be(s)?;
-//         if reserved.value != 0 {
-//             return Err("Reserved should be 0".to_string());
-//         }
-//         Ok(Self {
-//             size,
-//             preferred_cmm,
-//             profile_version,
-//             profile_class,
-//             colour_space,
-//             pcs,
-//             date_created,
-//             acsp_signature,
-//             primary_signature,
-//             profile_flag,
-//             device_manufacturer,
-//             device_model,
-//             device_attributes,
-//             rendering_intent,
-//             xyz_nums,
-//             profile_creator,
-//             profile_id,
-//             spectral_pcs,
-//             spectral_wavelength,
-//             bi_spectral_wavelength,
-//             mcs_signature,
-//             profile_sub_class,
-//             reserved,
-//         })
-//     }
-// }
+/// check reserved
+fn check_reserved(v: &StartAndValue<U32Be>, _stream: &mut Stream<'_>) -> Result<(), String> {
+    if (v.value.0 as usize) != 0 {
+        return Err("Reserved should be 0".to_string());
+    }
+    Ok(())
+}
 
 impl IccProfileData {
     /// Try to parse the profile
@@ -490,8 +443,7 @@ impl IccProfileData {
         let header = IccProfileHeader::read_from(&mut stream)?;
         let tag_table_len = stream.read_be::<u32>()?;
         let mut tags = Vec::new();
-        let tags_table_end = (tag_table_len as usize).saturating_mul(12);
-        for _idx in (0..tags_table_end).step_by(12) {
+        for _idx in 0..tag_table_len {
             let signature = stream.read::<[u8; 4]>()?;
             let signature = TagSignature(signature);
             let offset = stream.read_be::<u32>()?;
@@ -519,42 +471,135 @@ impl IccProfileData {
         Ok(Self { header, tags })
     }
 
-    /// Show ui
-    pub(crate) fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+    /// Show ui of tag table
+    pub(crate) fn ui_tag_table(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         let mut range = None;
-        if let Some(r) = self.header.ui(ui) {
-            range = Some(r);
-        }
-        if self.tags.is_empty() {
-            ui.label("No tags");
-        } else {
+        let state =
+            CollapsingState::load_with_default_open(ui.ctx(), Id::unique("icc_tag_table"), false);
+        let rep = state.show_header(ui, |ui| {
+            let len = self.tags.len();
+            ui.label(format!("Tag table ({len})"));
+
+            if ui.button("👁️").clicked() {
+                let start = 128_usize.saturating_add(4);
+                let end = start.saturating_add(12 * len).saturating_sub(1);
+                range = Some(start..=end);
+            }
+        });
+
+        rep.body(|ui| {
             ui.horizontal(|ui| {
-                let len = self.tags.len();
-                ui.label(format!("Tags: {len}"));
-                if ui.button("Show").clicked() {
+                ui.label("Length");
+                if ui.button("👁️").clicked() {
                     let start = 128_usize;
-                    let real_len = len.saturating_mul(12);
-                    let end = 4_usize;
-                    let end = end.saturating_add(start).saturating_add(real_len);
-                    let end = end.saturating_sub(1);
+                    let end = start.saturating_add(4 - 1);
                     range = Some(start..=end);
                 }
             });
-            for (idx, one_tag) in self.tags.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}", one_tag.signature));
-                    ui.label(format!("offset = {}", one_tag.offset));
-                    ui.label(format!("length = {}", one_tag.length));
-                    if ui.button("Show").clicked() {
-                        let start = 128_usize.saturating_add(4).saturating_add(idx * 12);
-                        let end = start.saturating_add(12).saturating_sub(1);
-                        range = Some(start..=end);
+            egui::Grid::new("tag_table_content")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.label("Signature");
+                    ui.label("Offset");
+                    ui.label("Length");
+                    ui.label("");
+                    ui.end_row();
+                    for (idx, one_tag) in self.tags.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}", one_tag.signature));
+                            if ui.button("👁️").clicked() {
+                                let start = 128_usize.saturating_add(4).saturating_add(idx * 12);
+                                let end = start.saturating_add(4 - 1);
+                                range = Some(start..=end);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}", one_tag.offset));
+                            if ui.button("👁️").clicked() {
+                                let start = 128_usize
+                                    .saturating_add(4)
+                                    .saturating_add(idx * 12)
+                                    .saturating_add(4);
+                                let end = start.saturating_add(4 - 1);
+                                range = Some(start..=end);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}", one_tag.length));
+                            if ui.button("👁️").clicked() {
+                                let start = 128_usize
+                                    .saturating_add(4)
+                                    .saturating_add(idx * 12)
+                                    .saturating_add(4)
+                                    .saturating_add(4);
+                                let end = start.saturating_add(4 - 1);
+                                range = Some(start..=end);
+                            }
+                        });
+                        if ui.button("Show").clicked() {
+                            let start = 128_usize.saturating_add(4).saturating_add(idx * 12);
+                            let end = start.saturating_add(12 - 1);
+                            range = Some(start..=end);
+                        }
+                        ui.end_row();
                     }
                 });
-                if let Some(r) = one_tag.inner.ui(ui, idx, one_tag.offset, one_tag.length) {
-                    range = Some(r);
-                }
+        });
+        range
+    }
+
+    /// Show ui
+    pub(crate) fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
+        let state = CollapsingState::load_with_default_open(
+            ui.ctx(),
+            Id::unique("icc_profile_header"),
+            false,
+        );
+        let rep = state.show_header(ui, |ui| {
+            ui.label("Profile header");
+            if ui.button("👁️").clicked() {
+                let start = 0_usize;
+                let end = start.saturating_add(255).saturating_sub(1);
+                range = Some(start..=end);
             }
+        });
+
+        rep.body(|ui| {
+            if let Some(r) = self.header.ui(ui) {
+                range = Some(r);
+            }
+        });
+
+        if self.tags.is_empty() {
+            ui.label("No tags");
+        } else {
+            if let Some(r) = self.ui_tag_table(ui) {
+                range = Some(r);
+            }
+            let state =
+                CollapsingState::load_with_default_open(ui.ctx(), Id::unique("icc_content"), false);
+            let rep = state.show_header(ui, |ui| {
+                ui.label("Profile content");
+            });
+
+            rep.body(|ui| {
+                for (idx, one_tag) in self.tags.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}", one_tag.signature));
+                        ui.label(format!("offset = {}", one_tag.offset));
+                        ui.label(format!("length = {}", one_tag.length));
+                        if ui.button("Show").clicked() {
+                            let start = 128_usize.saturating_add(4).saturating_add(idx * 12);
+                            let end = start.saturating_add(12).saturating_sub(1);
+                            range = Some(start..=end);
+                        }
+                    });
+                    if let Some(r) = one_tag.inner.ui(ui, idx, one_tag.offset, one_tag.length) {
+                        range = Some(r);
+                    }
+                }
+            });
         }
         range
     }

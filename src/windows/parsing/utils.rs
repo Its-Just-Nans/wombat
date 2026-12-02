@@ -669,6 +669,7 @@ macro_rules! define_type {
 }
 pub(crate) use define_type;
 
+/// define a type to parse
 macro_rules! parsed_struct {
     // ---- Start a new field, or finish -------------------------------------
         (@field $name:ident [$($done:tt)*] field = $f:ident : $($rest:tt)*) => {
