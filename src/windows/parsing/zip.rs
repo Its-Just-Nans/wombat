@@ -154,6 +154,15 @@ fn show_zip_file(
     ))
     .id_salt(format!("zip_{one_idx}"))
     .show(ui, |ui| {
+        let central_compressed_size =
+            get_bytes_from_file(binary_file, one_file.central_header_start + 20)
+                .unwrap_or([0, 0, 0, 0]);
+        let local_file_name_len_raw =
+            get_bytes_from_file(binary_file, one_file.local_header_start + 26).unwrap_or([0, 0]);
+        let local_file_name_len = u16::from_le_bytes(local_file_name_len_raw);
+        let local_extra_fields_len_raw =
+            get_bytes_from_file(binary_file, one_file.local_header_start + 28).unwrap_or([0, 0]);
+        let local_extra_fields_len = u16::from_le_bytes(local_extra_fields_len_raw);
         egui::Grid::new(format!("grid_{one_idx}"))
             .striped(true)
             .num_columns(3)
@@ -328,9 +337,6 @@ fn show_zip_file(
                     ui,
                     print_size,
                 );
-                let central_compressed_size =
-                    get_bytes_from_file(binary_file, one_file.central_header_start + 20)
-                        .unwrap_or([0, 0, 0, 0]);
                 print_size(ui, central_compressed_size);
                 ui.end_row();
                 ui.label("Uncompressed size");
@@ -348,10 +354,7 @@ fn show_zip_file(
                 );
                 ui.end_row();
                 ui.label("File name length");
-                let local_file_name_len =
-                    get_bytes_from_file(binary_file, one_file.local_header_start + 26)
-                        .unwrap_or([0, 0]);
-                print_size_2(ui, local_file_name_len);
+                print_size_2(ui, local_file_name_len_raw);
                 let central_file_name_len =
                     get_bytes_from_file(binary_file, one_file.central_header_start + 28)
                         .unwrap_or([0, 0]);
@@ -359,10 +362,7 @@ fn show_zip_file(
                 ui.end_row();
 
                 ui.label("Extra field length");
-                let local_extra_fields_len =
-                    get_bytes_from_file(binary_file, one_file.local_header_start + 28)
-                        .unwrap_or([0, 0]);
-                print_size_2(ui, local_extra_fields_len);
+                print_size_2(ui, local_extra_fields_len_raw);
                 let central_extra_fields_len =
                     get_bytes_from_file(binary_file, one_file.central_header_start + 30)
                         .unwrap_or([0, 0]);
@@ -423,7 +423,6 @@ fn show_zip_file(
                 );
                 ui.end_row();
                 ui.label("File name");
-                let local_file_name_len = u16::from_le_bytes(local_file_name_len);
                 if local_file_name_len > 0 {
                     if ui.button("Show").clicked() {
                         let start = one_file.local_header_start + 30;
@@ -445,7 +444,6 @@ fn show_zip_file(
                 }
                 ui.end_row();
                 ui.label("Extra fields");
-                let local_extra_fields_len = u16::from_le_bytes(local_extra_fields_len);
                 if local_extra_fields_len > 0 {
                     if ui.button("Show").clicked() {
                         let start = one_file.local_header_start + 30 + local_file_name_len as usize;
@@ -485,34 +483,33 @@ fn show_zip_file(
                     ui.label("");
                 }
                 ui.end_row();
-                ui.horizontal(|ui| {
-                    if let EntryType::File = one_file.entry_type
-                        && ui.button("Extract").clicked()
-                    {
-                        let reader = Cursor::new(binary_file);
-                        let Ok(mut archive) = zip::ZipArchive::new(reader) else {
-                            return;
-                        };
-
-                        if let Ok(mut file) = archive.by_index(one_file.index) {
-                            let mut buffer = Vec::new();
-                            if file.read_to_end(&mut buffer).is_ok() {
-                                extracted_file =
-                                    Some(Document::new(buffer, one_file.filename.clone()));
-                            }
-                        }
-                    }
-                    if ui.button("Show content").clicked() {
-                        let size = u32::from_le_bytes(central_compressed_size);
-                        let start = one_file.local_header_start
-                            + 30
-                            + local_file_name_len as usize
-                            + local_extra_fields_len as usize;
-                        let end = (start + size as usize).saturating_sub(1);
-                        go_to_range = Some(start..=end);
-                    }
-                });
             });
+        ui.horizontal(|ui| {
+            if let EntryType::File = one_file.entry_type
+                && ui.button("Extract").clicked()
+            {
+                let reader = Cursor::new(binary_file);
+                let Ok(mut archive) = zip::ZipArchive::new(reader) else {
+                    return;
+                };
+
+                if let Ok(mut file) = archive.by_index(one_file.index) {
+                    let mut buffer = Vec::new();
+                    if file.read_to_end(&mut buffer).is_ok() {
+                        extracted_file = Some(Document::new(buffer, one_file.filename.clone()));
+                    }
+                }
+            }
+            if ui.button("Show content").clicked() {
+                let size = u32::from_le_bytes(central_compressed_size);
+                let start = one_file.local_header_start
+                    + 30
+                    + local_file_name_len as usize
+                    + local_extra_fields_len as usize;
+                let end = (start + size as usize).saturating_sub(1);
+                go_to_range = Some(start..=end);
+            }
+        });
     });
 
     (go_to_range, extracted_file)

@@ -94,7 +94,7 @@ impl AscData {
                 let mut range = None;
                 let mut doc = None;
                 ui.horizontal(|ui| {
-                    ui.label("Checksum: ");
+                    ui.label("Checksum:");
                     ui.colored_label(
                         if *is_valid {
                             Color32::GREEN
