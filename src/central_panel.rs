@@ -38,6 +38,9 @@ impl WombatApp {
         };
         match view_type {
             DataView::Empty => {}
+            DataView::Edition => {
+                self.edition_inner_ui(ui, current_idx, error_manager);
+            }
             DataView::Hex => {
                 self.show_hex_inner_ui(ui, error_manager, current_idx);
             }

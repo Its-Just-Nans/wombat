@@ -8,9 +8,8 @@ use std::{fmt::Display, ops::RangeInclusive};
 
 use bladvak::eframe::egui::{self, Id, collapsing_header::CollapsingState};
 
-use crate::windows::parsing::{
-    icc::InnerTag::ParsingError,
-    utils::{LengthOf, ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct},
+use crate::windows::parsing::utils::{
+    LengthOf, ParsingError, ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct,
 };
 
 #[derive(Debug)]
@@ -25,7 +24,7 @@ struct DateTimeNumber {
 }
 
 impl ReadFrom for DateTimeNumber {
-    fn read_from(s: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(s: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let buffer = s.read::<[u8; 12]>()?;
         Ok(Self {
             year: u16::from_be_bytes([buffer[0], buffer[1]]),
@@ -85,7 +84,7 @@ impl LengthOf for ColourSpace {
 
 impl ReadFrom for ColourSpace {
     /// Try parse
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let colour_space = stream.read::<[u8; 4]>()?;
         let res = match &colour_space {
             b"XYZ " => Self::Xyz,
@@ -177,10 +176,10 @@ impl Display for TagSignature {
 }
 
 impl ReadFrom for TagSignature {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let acsp_signature = stream.read::<[u8; 4]>()?;
         if &acsp_signature != b"acsp" {
-            return Err("Incorrect acsp signature".to_string());
+            return Err(ParsingError::new("Incorrect acsp signature", stream.pos));
         }
         Ok(Self(acsp_signature))
     }
@@ -216,15 +215,15 @@ struct MultiLocalizedUnicodeData {
 
 impl MultiLocalizedUnicodeData {
     /// Try to parse
-    fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
+    fn try_parse(s: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let reserved = s.read::<[u8; 4]>()?;
         if reserved != [0, 0, 0, 0] {
-            return Err("Reserved is not empty".into());
+            return Err(ParsingError::new("Reserved is not empty", s.pos));
         }
         let number_of_records = s.read_be::<u32>()?;
         let record_size = s.read_be::<u32>()?;
         if record_size != 12 {
-            return Err("Invalid record size".into());
+            return Err(ParsingError::new("Invalid record size", s.pos));
         }
         let mut values = Vec::new();
         for _ in 0..number_of_records {
@@ -233,8 +232,8 @@ impl MultiLocalizedUnicodeData {
             let first_record_string_length = s.read_be::<u32>()?;
             let first_record_string_offset = s.read_be::<u32>()?;
             let value = s.read_bytes_dyn(first_record_string_length as usize)?;
-            let value =
-                String::from_utf8(value.to_vec()).map_err(|_e| "Failed to convert string")?;
+            let value = String::from_utf8(value.to_vec())
+                .map_err(|_e| ParsingError::new("Failed to convert string", s.pos))?;
 
             values.push(LocalizedUnicodeData {
                 first_record_lang_code,
@@ -259,7 +258,7 @@ impl MultiLocalizedUnicodeData {
 enum InnerTag {
     MultiLocalizedUnicode(MultiLocalizedUnicodeData),
     Unknown,
-    ParsingError(String),
+    ParsingError(ParsingError),
 }
 
 impl InnerTag {
@@ -295,7 +294,7 @@ impl InnerTag {
     fn signature(&self) -> &str {
         match self {
             Self::MultiLocalizedUnicode(_) => "mluc",
-            ParsingError(_) => "ERROR",
+            Self::ParsingError(pe) => "ERROR",
             Self::Unknown => "unknown",
         }
     }
@@ -342,7 +341,7 @@ impl LengthOf for IccVersion {
 }
 
 impl ReadFrom for IccVersion {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let v = stream.read_be::<u32>()?;
         let res = match v {
             0x0200_0000 => Self::Two,
@@ -422,23 +421,26 @@ parsed_struct! {
 }
 
 /// check size
-fn check_size(v: &StartAndValue<U32Be>, stream: &mut Stream<'_>) -> Result<(), String> {
+fn check_size(v: &StartAndValue<U32Be>, stream: &mut Stream<'_>) -> Result<(), ParsingError> {
     if (v.value.0 as usize) != stream.end {
-        return Err("Incorrect length of ICC profile".to_string());
+        return Err(ParsingError::new(
+            "Incorrect length of ICC profile",
+            stream.pos,
+        ));
     }
     Ok(())
 }
 /// check reserved
-fn check_reserved(v: &StartAndValue<U32Be>, _stream: &mut Stream<'_>) -> Result<(), String> {
+fn check_reserved(v: &StartAndValue<U32Be>, stream: &mut Stream<'_>) -> Result<(), ParsingError> {
     if (v.value.0 as usize) != 0 {
-        return Err("Reserved should be 0".to_string());
+        return Err(ParsingError::new("Reserved should be 0", stream.pos));
     }
     Ok(())
 }
 
 impl IccProfileData {
     /// Try to parse the profile
-    pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, String> {
+    pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, ParsingError> {
         let mut stream = Stream::from_buffer(binary_file);
         let header = IccProfileHeader::read_from(&mut stream)?;
         let tag_table_len = stream.read_be::<u32>()?;

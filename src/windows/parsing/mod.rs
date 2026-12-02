@@ -162,7 +162,7 @@ impl ParsingCache {
             "icc" => {
                 let parsed = match IccProfileData::try_parse(&binary_file) {
                     Ok(parsed) => parsed,
-                    Err(err) => return Some(ParsingCache::ErrorMessage(err)),
+                    Err(err) => return Some(ParsingCache::ErrorMessage(err.to_string())),
                 };
                 ParsingCache::Icc(Box::new(parsed))
             }

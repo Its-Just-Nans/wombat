@@ -68,7 +68,6 @@ impl WombatApp {
         self.exporter.reset();
         if let Some(document) = self.documents.get_current_doc_mut() {
             document.stale();
-            document.windows_data.reset();
         }
     }
 

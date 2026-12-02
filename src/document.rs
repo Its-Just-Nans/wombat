@@ -82,6 +82,7 @@ impl Document {
     pub(crate) fn stale(&mut self) {
         let file_fmt = FileFormat::from_bytes(&*self.binary_file);
         self.file_format = file_fmt;
+        self.windows_data.reset();
     }
 
     /// Handle selection click

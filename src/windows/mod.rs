@@ -10,6 +10,7 @@ mod searcher;
 #[cfg(feature = "yara")]
 mod yara;
 
+pub(crate) mod edition;
 pub(crate) mod exporter;
 pub(crate) mod hex;
 pub(crate) mod importer;
@@ -21,6 +22,7 @@ use crate::{WombatApp, windows::hex::HexViewer};
 use bladvak::{ErrorManager, eframe::egui};
 
 use detection::Detection;
+use edition::Edition;
 use histogram::Histogram;
 use previewer::Previewer;
 use searcher::Searcher;
@@ -34,6 +36,8 @@ pub struct WindowsData {
     pub(crate) histogram: Histogram,
     /// searcher
     pub(crate) searcher: Searcher,
+    /// edition
+    pub(crate) edition: Edition,
     /// detection
     pub(crate) detection: Detection,
     /// previewer
@@ -57,6 +61,8 @@ pub(crate) enum DataView {
     Empty,
     /// hex
     Hex,
+    /// Edition
+    Edition,
     /// histo
     Histogram,
     /// search
@@ -82,6 +88,7 @@ impl DataView {
         match self {
             Self::Empty => "Empty",
             Self::Hex => "Hex",
+            Self::Edition => "Edition",
             Self::Histogram => "Histogram",
             Self::Searcher => "Searcher",
             Self::Forensics => "Forensics",
@@ -99,6 +106,7 @@ impl DataView {
     pub(crate) fn all_non_empty() -> Iter<'static, DataView> {
         [
             DataView::Hex,
+            DataView::Edition,
             DataView::Histogram,
             DataView::Searcher,
             DataView::Forensics,
@@ -128,6 +136,7 @@ impl WindowsData {
     pub(crate) fn new() -> Self {
         Self {
             hex: HexViewer::default(),
+            edition: Edition::new(),
             histogram: Histogram::new(),
             detection: Detection::default(),
             previewer: Previewer::default(),
@@ -144,6 +153,7 @@ impl WindowsData {
     /// reset data
     pub(crate) fn reset(&mut self) {
         self.hex.reset();
+        self.edition.reset();
         self.histogram.reset();
         self.previewer.reset();
         self.detection.reset();
@@ -167,6 +177,7 @@ impl WindowsData {
         match data_view {
             DataView::Empty => {}
             DataView::Hex => self.hex.is_open = true,
+            DataView::Edition => self.edition.is_open = true,
             DataView::Previewer => self.previewer.is_open = true,
             #[cfg(feature = "hashing")]
             DataView::Hashing => self.hashing.is_open = true,
@@ -188,6 +199,12 @@ impl WindowsData {
             current_value,
             &mut self.histogram.is_open,
             &DataView::Histogram,
+        );
+        show_toggle_value(
+            ui,
+            current_value,
+            &mut self.edition.is_open,
+            &DataView::Edition,
         );
         show_toggle_value(
             ui,
@@ -240,6 +257,9 @@ impl WombatApp {
         };
         match view_type {
             DataView::Empty => {}
+            DataView::Edition => {
+                self.edition_window_ui(ui, current_idx, error_manager);
+            }
             DataView::Hex => {
                 self.show_hex_window_ui(ui, error_manager);
             }

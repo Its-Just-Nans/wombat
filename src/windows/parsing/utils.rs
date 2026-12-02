@@ -5,10 +5,24 @@
 use bladvak::eframe::egui;
 use std::{fmt::Display, ops::RangeInclusive};
 
+/// Parsing error
 #[derive(Debug)]
 pub(crate) struct ParsingError {
     pub(crate) text: &'static str,
     pub(crate) pos: usize,
+}
+
+impl ParsingError {
+    /// new
+    pub(crate) fn new(text: &'static str, pos: usize) -> Self {
+        Self { text, pos }
+    }
+}
+
+impl Display for ParsingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Parsing error {}: (pos: {})", self.text, self.pos)
+    }
 }
 
 /// Stream of data
@@ -16,7 +30,6 @@ pub(crate) struct ParsingError {
 pub(crate) struct Stream<'a> {
     /// all bytes
     pub bytes: &'a [u8],
-    // pub start: usize,
     /// end index
     pub end: usize,
     pub length_headers: Vec<usize>,
@@ -84,9 +97,12 @@ impl<'a> Stream<'a> {
         Some(ret)
     }
 
-    pub fn advance_by(&mut self, len: usize) -> Result<(), String> {
+    pub fn advance_by(&mut self, len: usize) -> Result<(), ParsingError> {
         if self.pos >= self.end {
-            return Err("Cannot advance_by - no lon enough".into());
+            return Err(ParsingError::new(
+                "Cannot advance_by - no long enough",
+                self.pos,
+            ));
         }
         self.pos += len;
         Ok(())
@@ -185,30 +201,33 @@ impl<'a> Stream<'a> {
     // }
 
     /// Read
-    pub fn read<T: ReadFrom>(&mut self) -> Result<T, String> {
+    pub fn read<T: ReadFrom>(&mut self) -> Result<T, ParsingError> {
         T::read_from(self)
     }
 
     /// Read from le
-    pub fn read_le<T: ReadFromLe>(&mut self) -> Result<T, String> {
+    pub fn read_le<T: ReadFromLe>(&mut self) -> Result<T, ParsingError> {
         T::read_from_le(self)
     }
     /// Read from be
-    pub fn read_be<T: ReadFromBe>(&mut self) -> Result<T, String> {
+    pub fn read_be<T: ReadFromBe>(&mut self) -> Result<T, ParsingError> {
         T::read_from_be(self)
     }
 
     /// Read bytes
-    pub fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], String> {
-        let end = self.pos.checked_add(N).ok_or("Position overflow")?;
+    pub fn read_bytes<const N: usize>(&mut self) -> Result<[u8; N], ParsingError> {
+        let end = self
+            .pos
+            .checked_add(N)
+            .ok_or_else(|| ParsingError::new("Position overflow", self.pos))?;
 
         if end > self.end {
-            return Err("Unexpected end of stream".into());
+            return Err(ParsingError::new("Unexpected end of stream", self.pos));
         }
 
         let bytes = self.bytes[self.pos..end]
             .try_into()
-            .map_err(|_| "Invalid byte length")?;
+            .map_err(|_| ParsingError::new("Invalid byte length", self.pos))?;
 
         self.pos = end;
 
@@ -216,11 +235,14 @@ impl<'a> Stream<'a> {
     }
 
     /// read n bytes
-    pub fn read_bytes_dyn(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        let end = self.pos.checked_add(n).ok_or("Position overflow")?;
+    pub fn read_bytes_dyn(&mut self, n: usize) -> Result<Vec<u8>, ParsingError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| ParsingError::new("Position overflow", self.pos))?;
 
         if end > self.end {
-            return Err("Unexpected end of stream".into());
+            return Err(ParsingError::new("Unexpected end of stream", self.pos));
         }
 
         let bytes = self.bytes[self.pos..end].to_vec();
@@ -230,13 +252,13 @@ impl<'a> Stream<'a> {
         Ok(bytes)
     }
 
-    pub fn read_bytes_until_byte(&mut self, delimiter: u8) -> Result<Vec<u8>, String> {
+    pub fn read_bytes_until_byte(&mut self, delimiter: u8) -> Result<Vec<u8>, ParsingError> {
         let remaining = &self.bytes[self.pos..self.end];
 
         let len = remaining
             .iter()
             .position(|&b| b == delimiter)
-            .ok_or("Delimiter not found")?;
+            .ok_or_else(|| ParsingError::new("Delimiter not found", self.pos))?;
 
         let bytes = remaining[..len].to_vec();
 
@@ -276,23 +298,32 @@ define_newtypes! {
     U64Be(u64),
 }
 
+/// Length of trait
 pub(crate) trait LengthOf: Sized {
+    /// Size of a the struct
     const SIZE: usize;
 }
 
+/// Read from trait
 pub(crate) trait ReadFrom: Sized {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String>;
+    /// Read from
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError>;
 }
 
+/// Read from le trait
 pub(crate) trait ReadFromLe: Sized {
-    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String>;
+    /// Read from le
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, ParsingError>;
 }
+
+/// Read from be trait
 pub(crate) trait ReadFromBe: Sized {
-    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String>;
+    /// Read from be
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, ParsingError>;
 }
 
 impl ReadFrom for u8 {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(stream.read_bytes::<1>()?[0])
     }
 }
@@ -302,72 +333,72 @@ impl LengthOf for u8 {
 }
 
 impl ReadFromLe for u16 {
-    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u16::from_le_bytes(stream.read_bytes::<2>()?))
     }
 }
 impl ReadFrom for U16Le {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u16::from_le_bytes(stream.read_bytes::<2>()?)))
     }
 }
 impl ReadFromBe for u16 {
-    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u16::from_be_bytes(stream.read_bytes::<2>()?))
     }
 }
 impl ReadFrom for U16Be {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u16::from_be_bytes(stream.read_bytes::<2>()?)))
     }
 }
 
 impl ReadFromLe for u32 {
-    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u32::from_le_bytes(stream.read_bytes::<4>()?))
     }
 }
 impl ReadFrom for U32Le {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u32::from_le_bytes(stream.read_bytes::<4>()?)))
     }
 }
 impl ReadFromBe for u32 {
-    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u32::from_be_bytes(stream.read_bytes::<4>()?))
     }
 }
 
 impl ReadFrom for U32Be {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u32::from_be_bytes(stream.read_bytes::<4>()?)))
     }
 }
 
 impl ReadFromLe for u64 {
-    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_le(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u64::from_le_bytes(stream.read_bytes::<8>()?))
     }
 }
 impl ReadFrom for U64Le {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u64::from_le_bytes(stream.read_bytes::<8>()?)))
     }
 }
 
 impl ReadFromBe for u64 {
-    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from_be(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(u64::from_be_bytes(stream.read_bytes::<8>()?))
     }
 }
 impl ReadFrom for U64Be {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         Ok(Self(u64::from_be_bytes(stream.read_bytes::<8>()?)))
     }
 }
 
 impl<const N: usize> ReadFrom for [u8; N] {
-    fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         stream.read_bytes::<N>()
     }
 }
@@ -404,7 +435,12 @@ impl DisplayHex for u64 {
 
 impl<const N: usize> DisplayHex for [u8; N] {
     fn display_hex(&self) -> String {
-        self.iter().map(|b| format!("{b:02X}")).collect()
+        use std::fmt::Write;
+
+        self.iter().fold(String::new(), |mut s, b| {
+            let _ = write!(&mut s, "{b:02X}"); // ignore unwrap because writing to string
+            s
+        })
     }
 }
 
@@ -469,7 +505,7 @@ impl<T: LengthOf> StartAndValue<T> {
 
 impl<T: ReadFrom> StartAndValue<T> {
     /// New
-    pub(crate) fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+    pub(crate) fn try_parse(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let pos = stream.pos;
         let value = stream.read::<T>()?;
         Ok(Self { pos, value })
@@ -538,7 +574,7 @@ macro_rules! define_type {
                 pub fn try_parse_from_code(
                     code: $repr,
                     pl: StartAndSize,
-                ) -> Result<Self, String> {
+                ) -> Result<Self, ParsingError> {
                     match code {
                         $(
                             $value => {
@@ -548,7 +584,7 @@ macro_rules! define_type {
                                 })
                             }
                         )*
-                        _ => Err("Unknown type code".into()),
+                        _ => Err(ParsingError::new("Unknown type code".into(), 0)),
                     }
                 }
                 fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
@@ -581,22 +617,22 @@ macro_rules! define_type {
             }
 
             pub fn try_parse_from_code(
-                reader: &mut Stream<'_>,
+                stream: &mut Stream<'_>,
                 code: $repr,
                 pl: StartAndSize,
-            ) -> Result<Self, String> {
+            ) -> Result<Self, ParsingError> {
                 match code {
                     $(
                         $value => {
                             Ok(Self {
                                 pos: pl,
                                 inner: InnerType::$variant $(
-                                    (<$inner>::try_parse(reader)?)
+                                    (<$inner>::try_parse(stream)?)
                                 )?,
                             })
                         }
                     )*
-                    _ => Err("Unknown type code".into()),
+                    _ => Err(ParsingError::new("Unknown type code", stream.pos)),
                 }
             }
 
@@ -740,7 +776,7 @@ macro_rules! parsed_struct {
         }
 
         impl ReadFrom for $name {
-            fn read_from(s: &mut Stream<'_>) -> Result<Self, String> {
+            fn read_from(s: &mut Stream<'_>) -> Result<Self, ParsingError> {
                 $(
                     let $f = StartAndValue::try_parse(s)?;
                     $( $c(&$f, s)?; )?

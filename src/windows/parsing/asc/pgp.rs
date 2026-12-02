@@ -8,7 +8,9 @@ use bladvak::{
 };
 use time::OffsetDateTime;
 
-use crate::windows::parsing::utils::{StartAndSize, StartAndValue, U16Be, define_type};
+use crate::windows::parsing::utils::{
+    ParsingError, StartAndSize, StartAndValue, U16Be, define_type,
+};
 use crate::{document::Document, windows::parsing::utils::Stream};
 
 /// PGP Raw data
@@ -20,7 +22,7 @@ pub(crate) struct PgpRawData {
 
 impl PgpRawData {
     /// Parse PGP packets
-    pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, String> {
+    pub(crate) fn try_parse(binary_file: &[u8]) -> Result<Self, ParsingError> {
         let mut stream = Stream::from_buffer(binary_file);
 
         let mut packets = Vec::new();
@@ -105,7 +107,7 @@ pub struct Timestamp {
 
 impl Timestamp {
     /// Try to parse
-    fn try_parse(stream: &mut Stream<'_>) -> Result<Timestamp, String> {
+    fn try_parse(stream: &mut Stream<'_>) -> Result<Timestamp, ParsingError> {
         let pos = stream.pos;
         let timestamp = stream.read_be::<u32>()?;
 
@@ -156,17 +158,19 @@ pub struct Packet {
 
 impl Packet {
     /// New packet
-    pub fn new(stream: &mut Stream<'_>) -> Result<Self, String> {
+    pub fn new(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let start = stream.pos;
-        let octet = stream.octet().ok_or("no")?;
+        let octet = stream
+            .octet()
+            .ok_or_else(|| ParsingError::new("Cannot get packet type", stream.pos))?;
         if (octet & 0x80) != 0x80 {
-            return Err(format!("Invalid packet format: {octet:x}"));
+            return Err(ParsingError::new("Invalid packet format", stream.pos));
         }
         let (tag, length, length_size) = if octet & 0x40 == 0x40 {
             // new header
             let (length, length_size) = stream
                 .variable_length_length(true, false)
-                .ok_or("Cannot get len")?;
+                .ok_or_else(|| ParsingError::new("Cannot get len", stream.pos))?;
             (octet & 0x3f, length, length_size)
         } else {
             // old header
@@ -175,7 +179,13 @@ impl Packet {
             let (length, length_size) = match size {
                 2 => (stream.read_be::<u32>()? as usize, 4),
                 1 => (stream.read_be::<u16>()? as usize, 2),
-                0 => (stream.octet().ok_or("Cannot get len")? as usize, 1),
+                0 => (
+                    stream
+                        .octet()
+                        .ok_or_else(|| ParsingError::new("Cannot get len", stream.pos))?
+                        as usize,
+                    1,
+                ),
                 _ => (0, 0),
             };
             (tag, length, length_size)
@@ -599,7 +609,7 @@ pub(crate) struct RsaKey {
 
 impl RsaKey {
     /// Try to parse
-    fn try_parse(s: &mut Stream<'_>) -> Result<Self, String> {
+    fn try_parse(s: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let n_pos = s.pos;
         let n_size = s.read_be::<u16>()?;
         let n_size = ((n_size + 7) as f32 / 8.0).floor() as usize;
@@ -655,7 +665,7 @@ pub(crate) struct PublicKeyPacket {
 
 impl PublicKeyPacket {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>, _len: usize) -> Result<Self, String> {
+    fn try_parse(stream: &mut Stream<'_>, _len: usize) -> Result<Self, ParsingError> {
         let version = StartAndValue::try_parse(stream)?;
         if version.value == 6 || version.value == 4 || version.value == 3 {
             let created_at = Timestamp::try_parse(stream)?;
@@ -665,7 +675,9 @@ impl PublicKeyPacket {
                 None
             };
             let pos = stream.pos;
-            let algorithm = stream.octet().ok_or("Cannot get algo")?;
+            let algorithm = stream
+                .octet()
+                .ok_or_else(|| ParsingError::new("Cannot get algo", stream.pos))?;
             let octet_count = if version.value == 6 {
                 Some(stream.read_be::<u32>()?)
             } else {
@@ -681,7 +693,7 @@ impl PublicKeyPacket {
             };
             Ok(public_key_packet)
         } else {
-            Err("Unsupported version".to_string())
+            Err(ParsingError::new("Unsupported version", stream.pos))
         }
     }
     /// Show ui
@@ -737,7 +749,7 @@ pub(crate) struct PublicKeyEncryptedSessionKey {
 
 impl PublicKeyEncryptedSessionKey {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
+    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let version = StartAndValue::try_parse(stream)?;
         let (
             recipient_field_length,
@@ -746,7 +758,9 @@ impl PublicKeyEncryptedSessionKey {
             recipient_anonymous,
             key_id,
         ) = if version.value == 6 {
-            let recipient_field_length = stream.octet().ok_or("error")?;
+            let recipient_field_length = stream
+                .octet()
+                .ok_or_else(|| ParsingError::new("Cannot get recipient field len", stream.pos))?;
             let (recipient_key_version, recipient_key_fingerprint, recipient_anonymous) =
                 if recipient_field_length > 0 {
                     let recipient_key_version = stream.octet();
@@ -766,10 +780,12 @@ impl PublicKeyEncryptedSessionKey {
             let key_id = StartAndValue::try_parse(stream)?;
             (None, None, None, None, Some(key_id))
         } else {
-            return Err("Unsupported version".to_string());
+            return Err(ParsingError::new("Unsupported version", stream.pos));
         };
         let pos = stream.pos;
-        let public_key_algorithm = stream.octet().ok_or("error")?;
+        let public_key_algorithm = stream
+            .octet()
+            .ok_or_else(|| ParsingError::new("Cannot get public key algorithm", stream.pos))?;
         let public_key_algorithm =
             PublicKeyValue::try_parse_from_code(public_key_algorithm, StartAndSize::new(pos, 1))?;
         let mut length: StartAndValue<U16Be> = StartAndValue::try_parse(stream)?;
@@ -880,7 +896,11 @@ pub(crate) enum InnerPacket {
 
 impl InnerPacket {
     /// parse from tag id
-    fn parse_from_tag(stream: &mut Stream<'_>, tag: u8, length: usize) -> Result<Self, String> {
+    fn parse_from_tag(
+        stream: &mut Stream<'_>,
+        tag: u8,
+        length: usize,
+    ) -> Result<Self, ParsingError> {
         let start_pos = stream.pos;
         let res = match tag {
             0 => Self::ReservedReally,
@@ -899,7 +919,9 @@ impl InnerPacket {
             11 => Self::LiteralDataPacket,
             12 => Self::TrustPacket,
             13 => {
-                let user_id = stream.utf8(length).ok_or("Cannot get string")?;
+                let user_id = stream
+                    .utf8(length)
+                    .ok_or_else(|| ParsingError::new("Cannot get string of userId", stream.pos))?;
                 Self::UserIdPacket((start_pos, user_id))
             }
             14 => Self::PublicSubkeyPacket(PublicKeyPacket::try_parse(stream, length)?),
