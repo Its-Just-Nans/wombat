@@ -47,28 +47,40 @@ impl WombatApp {
         let selection_range = document.selection.range;
         let mut should_stale = false;
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut edition.char_to_remove));
-            if ui.button("Delete").clicked() {
-                if let Some(ve) = Arc::get_mut(binary_data) {
-                    let mut index = 0;
-
-                    ve.retain(|&x| {
-                        let current_index = index;
-                        index += 1;
-
-                        let in_selection = match selection_range {
-                            Some((start, end)) => current_index >= start && current_index <= end,
-                            None => true,
-                        };
-
-                        !(in_selection && x == edition.char_to_remove)
-                    });
-                    should_stale = true;
-                } else {
-                    error_manager.add_error("Cannot mutate the file");
-                }
-            }
+            ui.label("Remove byte");
+            ui.add(
+                egui::DragValue::new(&mut edition.char_to_remove).custom_formatter(|n, _| {
+                    #[allow(clippy::cast_possible_truncation)]
+                    #[allow(clippy::cast_sign_loss)]
+                    let v = n as u8;
+                    format!("{v} (0x{v:02X})")
+                }),
+            );
+            let ascii_char = self
+                .display_settings
+                .ascii_to_string(edition.char_to_remove);
+            ui.label(ascii_char);
         });
+        if ui.button("Delete").clicked() {
+            if let Some(ve) = Arc::get_mut(binary_data) {
+                let mut index = 0;
+
+                ve.retain(|&x| {
+                    let current_index = index;
+                    index += 1;
+
+                    let in_selection = match selection_range {
+                        Some((start, end)) => current_index >= start && current_index <= end,
+                        None => true,
+                    };
+
+                    !(in_selection && x == edition.char_to_remove)
+                });
+                should_stale = true;
+            } else {
+                error_manager.add_error("Cannot mutate the file");
+            }
+        }
         if should_stale {
             document.stale();
             document.selection.reset();
