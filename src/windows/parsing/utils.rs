@@ -250,6 +250,7 @@ macro_rules! define_newtypes {
     ($($name:ident($inner:ty)),* $(,)?) => {
         $(
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            #[repr(transparent)]
             pub(crate) struct $name(pub(crate) $inner);
 
             impl Display for $name {
@@ -257,6 +258,11 @@ macro_rules! define_newtypes {
                     write!(f, "{}", self.0)
                 }
             }
+
+            impl LengthOf for $name {
+                const SIZE: usize = std::mem::size_of::<$inner>();
+            }
+
         )*
     };
 }
@@ -268,6 +274,10 @@ define_newtypes! {
     U32Be(u32),
     U64Le(u64),
     U64Be(u64),
+}
+
+pub(crate) trait LengthOf: Sized {
+    const SIZE: usize;
 }
 
 pub(crate) trait ReadFrom: Sized {
@@ -285,6 +295,10 @@ impl ReadFrom for u8 {
     fn read_from(stream: &mut Stream<'_>) -> Result<Self, String> {
         Ok(stream.read_bytes::<1>()?[0])
     }
+}
+
+impl LengthOf for u8 {
+    const SIZE: usize = std::mem::size_of::<u8>();
 }
 
 impl ReadFromLe for u16 {
@@ -394,6 +408,10 @@ impl<const N: usize> DisplayHex for [u8; N] {
     }
 }
 
+impl<const N: usize> LengthOf for [u8; N] {
+    const SIZE: usize = std::mem::size_of::<[u8; N]>();
+}
+
 /// Position and length
 #[derive(Debug)]
 pub(crate) struct StartAndSize {
@@ -432,18 +450,17 @@ impl StartAndSize {
 pub(crate) struct StartAndValue<T> {
     /// position
     pub(crate) pos: usize,
-    /// length
-    pub(crate) len: usize,
     /// value
     pub(crate) value: T,
 }
 
-impl<T> StartAndValue<T> {
+impl<T: LengthOf> StartAndValue<T> {
+    /// Show the button
     #[inline]
     fn show_button(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         if ui.button("Show").clicked() {
             let start = self.pos;
-            let end = self.pos.saturating_add(self.len).saturating_sub(1);
+            let end = self.pos.saturating_add(T::SIZE).saturating_sub(1);
             return Some(start..=end);
         }
         None
@@ -455,32 +472,11 @@ impl<T: ReadFrom> StartAndValue<T> {
     pub(crate) fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
         let pos = stream.pos;
         let value = stream.read::<T>()?;
-        let len = stream.pos.saturating_sub(pos);
-        Ok(Self { pos, len, value })
+        Ok(Self { pos, value })
     }
 }
 
-impl<T: ReadFromLe> StartAndValue<T> {
-    /// Parse from le
-    pub(crate) fn try_parse_le(stream: &mut Stream<'_>) -> Result<Self, String> {
-        let pos = stream.pos;
-        let value = stream.read_le::<T>()?;
-        let len = stream.pos.saturating_sub(pos);
-        Ok(Self { pos, len, value })
-    }
-}
-
-impl<T: ReadFromBe> StartAndValue<T> {
-    /// Parse from be
-    pub(crate) fn try_parse_be(stream: &mut Stream<'_>) -> Result<Self, String> {
-        let pos = stream.pos;
-        let value = stream.read_be::<T>()?;
-        let len = stream.pos.saturating_sub(pos);
-        Ok(Self { pos, len, value })
-    }
-}
-
-impl<T: Display> StartAndValue<T> {
+impl<T: Display + LengthOf> StartAndValue<T> {
     /// Show ui numeric
     pub(crate) fn ui_numeric(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         ui.label(self.value.to_string());
@@ -488,7 +484,7 @@ impl<T: Display> StartAndValue<T> {
     }
 }
 
-impl<T: DisplayHex> StartAndValue<T> {
+impl<T: DisplayHex + LengthOf> StartAndValue<T> {
     /// Show ui as hex
     pub(crate) fn ui_hex(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         ui.label(self.value.display_hex());

@@ -8,7 +8,7 @@ use bladvak::{
 };
 use time::OffsetDateTime;
 
-use crate::windows::parsing::utils::{StartAndSize, StartAndValue, define_type};
+use crate::windows::parsing::utils::{StartAndSize, StartAndValue, U16Be, define_type};
 use crate::{document::Document, windows::parsing::utils::Stream};
 
 /// PGP Raw data
@@ -731,7 +731,7 @@ pub(crate) struct PublicKeyEncryptedSessionKey {
     recipient_key_fingerprint: Option<StartAndSize>,
     recipient_anonymous: Option<bool>,
     public_key_algorithm: PublicKeyValue,
-    encrypted_session_key: (StartAndValue<u16>, StartAndSize),
+    encrypted_session_key: (StartAndValue<U16Be>, StartAndSize),
     key_id: Option<StartAndValue<[u8; 8]>>,
 }
 
@@ -772,9 +772,9 @@ impl PublicKeyEncryptedSessionKey {
         let public_key_algorithm = stream.octet().ok_or("error")?;
         let public_key_algorithm =
             PublicKeyValue::try_parse_from_code(public_key_algorithm, StartAndSize::new(pos, 1))?;
-        let mut length = StartAndValue::try_parse_be(stream)?;
-        let l_size = ((length.value + 7) as f32 / 8.0).floor() as usize;
-        length.value = l_size as u16;
+        let mut length: StartAndValue<U16Be> = StartAndValue::try_parse(stream)?;
+        let l_size = ((length.value.0 + 7) as f32 / 8.0).floor() as usize;
+        length.value = U16Be(l_size as u16);
         let encrypted_session_key = (length, StartAndSize::new(stream.pos, l_size));
         stream.advance_by(l_size)?;
         Ok(Self {

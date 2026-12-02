@@ -10,7 +10,7 @@ use bladvak::eframe::egui::{self, Id, collapsing_header::CollapsingState};
 
 use crate::windows::parsing::{
     icc::InnerTag::ParsingError,
-    utils::{ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct},
+    utils::{LengthOf, ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct},
 };
 
 #[derive(Debug)]
@@ -44,6 +44,10 @@ impl Display for DateTimeNumber {
     }
 }
 
+impl LengthOf for DateTimeNumber {
+    const SIZE: usize = std::mem::size_of::<[u8; 12]>();
+}
+
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 enum ColourSpace {
@@ -73,6 +77,10 @@ enum ColourSpace {
     ClrE,
     ClrF,
     Unknown([u8; 4]),
+}
+
+impl LengthOf for ColourSpace {
+    const SIZE: usize = std::mem::size_of::<[u8; 4]>();
 }
 
 impl ReadFrom for ColourSpace {
@@ -153,6 +161,10 @@ struct XYZType {
 
 #[derive(Debug)]
 struct TagSignature([u8; 4]);
+
+impl LengthOf for TagSignature {
+    const SIZE: usize = std::mem::size_of::<[u8; 4]>();
+}
 
 impl Display for TagSignature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -323,6 +335,10 @@ impl IccVersion {
             Self::Unknown(_s) => "Unknown",
         }
     }
+}
+
+impl LengthOf for IccVersion {
+    const SIZE: usize = std::mem::size_of::<u32>();
 }
 
 impl ReadFrom for IccVersion {
