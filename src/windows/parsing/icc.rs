@@ -306,7 +306,7 @@ pub enum IccVersion {
     FourDotTwo,
     FourDotThree,
     FourDotFour,
-    Unkown(u32),
+    Unknown(u32),
 }
 
 impl IccVersion {
@@ -319,7 +319,7 @@ impl IccVersion {
             Self::FourDotTwo => "4.2",
             Self::FourDotThree => "4.3",
             Self::FourDotFour => "4.4",
-            Self::Unkown(_s) => "Unkown",
+            Self::Unknown(_s) => "Unknown",
         }
     }
 }
@@ -335,7 +335,7 @@ impl ReadFrom for IccVersion {
             0x0420_0000 => Self::FourDotTwo,
             0x0430_0000 => Self::FourDotThree,
             0x0440_0000 => Self::FourDotFour,
-            _ => Self::Unkown(v),
+            _ => Self::Unknown(v),
         };
         Ok(res)
     }
