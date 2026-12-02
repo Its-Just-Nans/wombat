@@ -498,7 +498,7 @@ impl IccProfileData {
             ui.label(format!("Tag table ({len})"));
 
             if ui.button("👁️").clicked() {
-                let start = 128_usize.saturating_add(4);
+                let start = 128_usize;
                 let end = start.saturating_add(12 * len).saturating_sub(1);
                 range = Some(start..=end);
             }
@@ -577,7 +577,7 @@ impl IccProfileData {
             ui.label("Profile header");
             if ui.button("👁️").clicked() {
                 let start = 0_usize;
-                let end = start.saturating_add(255).saturating_sub(1);
+                let end = start.saturating_add(128 - 1);
                 range = Some(start..=end);
             }
         });
