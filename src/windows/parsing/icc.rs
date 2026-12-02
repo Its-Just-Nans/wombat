@@ -310,6 +310,7 @@ pub enum IccVersion {
 }
 
 impl IccVersion {
+    /// name
     fn name(&self) -> &'static str {
         match self {
             Self::Two => "2.0",

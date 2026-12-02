@@ -432,8 +432,22 @@ impl StartAndSize {
 pub(crate) struct StartAndValue<T> {
     /// position
     pub(crate) pos: usize,
+    /// length
+    pub(crate) len: usize,
     /// value
     pub(crate) value: T,
+}
+
+impl<T> StartAndValue<T> {
+    #[inline]
+    fn show_button(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        if ui.button("Show").clicked() {
+            let start = self.pos;
+            let end = self.pos.saturating_add(self.len).saturating_sub(1);
+            return Some(start..=end);
+        }
+        None
+    }
 }
 
 impl<T: ReadFrom> StartAndValue<T> {
@@ -441,7 +455,8 @@ impl<T: ReadFrom> StartAndValue<T> {
     pub(crate) fn try_parse(stream: &mut Stream<'_>) -> Result<Self, String> {
         let pos = stream.pos;
         let value = stream.read::<T>()?;
-        Ok(Self { pos, value })
+        let len = stream.pos.saturating_sub(pos);
+        Ok(Self { pos, len, value })
     }
 }
 
@@ -450,7 +465,8 @@ impl<T: ReadFromLe> StartAndValue<T> {
     pub(crate) fn try_parse_le(stream: &mut Stream<'_>) -> Result<Self, String> {
         let pos = stream.pos;
         let value = stream.read_le::<T>()?;
-        Ok(Self { pos, value })
+        let len = stream.pos.saturating_sub(pos);
+        Ok(Self { pos, len, value })
     }
 }
 
@@ -459,7 +475,8 @@ impl<T: ReadFromBe> StartAndValue<T> {
     pub(crate) fn try_parse_be(stream: &mut Stream<'_>) -> Result<Self, String> {
         let pos = stream.pos;
         let value = stream.read_be::<T>()?;
-        Ok(Self { pos, value })
+        let len = stream.pos.saturating_sub(pos);
+        Ok(Self { pos, len, value })
     }
 }
 
@@ -467,15 +484,7 @@ impl<T: Display> StartAndValue<T> {
     /// Show ui numeric
     pub(crate) fn ui_numeric(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         ui.label(self.value.to_string());
-        if ui.button("Show").clicked() {
-            let start = self.pos;
-            let end = self
-                .pos
-                .saturating_add(std::mem::size_of::<T>())
-                .saturating_sub(1);
-            return Some(start..=end);
-        }
-        None
+        self.show_button(ui)
     }
 }
 
@@ -483,15 +492,7 @@ impl<T: DisplayHex> StartAndValue<T> {
     /// Show ui as hex
     pub(crate) fn ui_hex(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
         ui.label(self.value.display_hex());
-        if ui.button("Show").clicked() {
-            let start = self.pos;
-            let end = self
-                .pos
-                .saturating_add(std::mem::size_of::<T>())
-                .saturating_sub(1);
-            return Some(start..=end);
-        }
-        None
+        self.show_button(ui)
     }
 }
 

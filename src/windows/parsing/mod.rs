@@ -62,7 +62,7 @@ pub(crate) enum ParsingCache {
     /// Raw type
     Asc(AscData),
     /// ICC
-    Icc(IccProfileData),
+    Icc(Box<IccProfileData>),
     /// Error
     ErrorMessage(String),
     /// no cache
@@ -164,7 +164,7 @@ impl ParsingCache {
                     Ok(parsed) => parsed,
                     Err(err) => return Some(ParsingCache::ErrorMessage(err)),
                 };
-                ParsingCache::Icc(parsed)
+                ParsingCache::Icc(Box::new(parsed))
             }
             _ => {
                 return None;
