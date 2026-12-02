@@ -15,7 +15,7 @@ mod pgp;
 #[derive(Debug)]
 pub(crate) enum AscData {
     /// as text
-    Pgp((usize, bool, Option<String>)),
+    Pgp((usize, (usize, bool, Option<String>))),
     /// as raw
     PgpRaw(PgpRawData),
 }
@@ -28,11 +28,9 @@ impl AscData {
                 return Err("Cannot get start of base64".to_string());
             };
             let (range, data) = decode_base64_from_asc(binary_file, base_64_start)?;
-            let start_checksum = range.end().saturating_add(1);
+            let start_checksum = range.end().saturating_add(2);
             let checksum = binary_file.get(start_checksum..).and_then(|remaining| {
                 let mut splits = remaining.split(|&b| b == b'\n');
-                // skip empty line
-                splits.next()?;
                 let checksum_line = splits.next()?;
                 checksum_line
                     .strip_prefix(b"=")
@@ -41,8 +39,11 @@ impl AscData {
             let Some(checksum) = checksum else {
                 return Ok(AscData::Pgp((
                     base_64_start,
-                    false,
-                    Some("Checksum not found".to_string()),
+                    (
+                        start_checksum,
+                        false,
+                        Some("Checksum not found".to_string()),
+                    ),
                 )));
             };
             let expected = STANDARD.decode(checksum).map_err(|e| e.to_string())?;
@@ -50,8 +51,11 @@ impl AscData {
             if expected.len() != 3 {
                 return Ok(AscData::Pgp((
                     base_64_start,
-                    false,
-                    Some("Invalid length for checksum".to_string()),
+                    (
+                        start_checksum,
+                        false,
+                        Some("Invalid length for checksum".to_string()),
+                    ),
                 )));
             }
 
@@ -63,7 +67,10 @@ impl AscData {
 
             let is_valid = actual.as_slice() == expected.as_slice();
 
-            return Ok(AscData::Pgp((base_64_start, is_valid, None)));
+            return Ok(AscData::Pgp((
+                base_64_start,
+                (start_checksum, is_valid, None),
+            )));
         } else {
             match PgpRawData::try_parse(binary_file) {
                 Ok(p) => AscData::PgpRaw(p),
@@ -83,8 +90,9 @@ impl AscData {
         error_manager: &mut ErrorManager,
     ) -> (Option<RangeInclusive<usize>>, Option<Document>) {
         match self {
-            Self::Pgp((start, is_valid, msg)) => {
-                ui.label("Try to parse as Base64 (without spaces)");
+            Self::Pgp((start, (start_checksum, is_valid, msg))) => {
+                let mut range = None;
+                let mut doc = None;
                 ui.horizontal(|ui| {
                     ui.label("Checksum: ");
                     ui.colored_label(
@@ -98,22 +106,33 @@ impl AscData {
                     if let Some(msg) = msg {
                         ui.label(format!("({msg})"));
                     }
-                });
-                if ui.button("Decode").clicked() {
-                    match decode_base64_from_asc(binary_file, *start) {
-                        Ok((range, res)) => {
-                            let mut doc =
-                                Document::new(res, PathBuf::from("selected_base64_decode.asc"));
-                            doc.file_format = FileFormat::PgpPublicKeyBlock;
-                            doc.windows_data.parsing.is_open = true;
-                            return (Some(range), Some(doc));
-                        }
-                        Err(err) => {
-                            error_manager.add_error(err);
+                    if *is_valid {
+                        if ui.button("Show").clicked() {
+                            let start = *start_checksum;
+                            let end = start.saturating_add(5 - 1);
+                            range = Some(start..=end);
                         }
                     }
-                }
-                (None, None)
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Try to parse as Base64 (without spaces)");
+                    if ui.button("Decode").clicked() {
+                        match decode_base64_from_asc(binary_file, *start) {
+                            Ok((r, res)) => {
+                                let mut new_doc =
+                                    Document::new(res, PathBuf::from("selected_base64_decode.asc"));
+                                new_doc.file_format = FileFormat::PgpPublicKeyBlock;
+                                new_doc.windows_data.parsing.is_open = true;
+                                doc = Some(new_doc);
+                                range = Some(r);
+                            }
+                            Err(err) => {
+                                error_manager.add_error(err);
+                            }
+                        }
+                    }
+                });
+                (range, doc)
             }
             Self::PgpRaw(data) => data.ui(ui, binary_file, error_manager),
         }
@@ -130,7 +149,14 @@ fn decode_base64_from_asc(
         .with_decode_allow_trailing_bits(true)
         .with_decode_padding_mode(engine::DecodePaddingMode::Indifferent);
     let process_engine = engine::GeneralPurpose::new(&STANDARD, engine_config);
-    let Some(end) = binary_file[start..].windows(2).position(|w| w == b"\n=") else {
+    let end_res = if let Some(end_with_checksum) =
+        binary_file[start..].windows(2).position(|w| w == b"\n=")
+    {
+        Some(end_with_checksum)
+    } else {
+        binary_file[start..].windows(2).position(|w| w == b"\n-")
+    };
+    let Some(end) = end_res else {
         return Err("Cannot find end of key".to_string());
     };
     let end = end.saturating_add(start).saturating_sub(1);
