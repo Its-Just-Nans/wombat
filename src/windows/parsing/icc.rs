@@ -39,7 +39,18 @@ impl ReadFrom for DateTimeNumber {
 
 impl Display for DateTimeNumber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self)
+        let Self {
+            year,
+            month,
+            day,
+            hours,
+            minutes,
+            seconds,
+        } = self;
+        write!(
+            f,
+            "{year:04}-{month:02}-{day:02} {hours:02}h{minutes:02}m{seconds:02}s"
+        )
     }
 }
 
@@ -207,9 +218,13 @@ struct LocalizedUnicodeData {
 #[derive(Debug)]
 #[allow(clippy::missing_docs_in_private_items)]
 struct MultiLocalizedUnicodeData {
+    /// Reserved data
     reserved: [u8; 4],
+    /// number of records
     number_of_records: u32,
+    /// record size
     record_size: u32,
+    /// Values
     values: Vec<LocalizedUnicodeData>,
 }
 
@@ -232,7 +247,7 @@ impl MultiLocalizedUnicodeData {
             let first_record_string_length = s.read_be::<u32>()?;
             let first_record_string_offset = s.read_be::<u32>()?;
             let value = s.read_bytes_dyn(first_record_string_length as usize)?;
-            let value = String::from_utf8(value.to_vec())
+            let value = String::from_utf8(value)
                 .map_err(|_e| ParsingError::new("Failed to convert string", s.pos))?;
 
             values.push(LocalizedUnicodeData {
@@ -294,7 +309,7 @@ impl InnerTag {
     fn signature(&self) -> &str {
         match self {
             Self::MultiLocalizedUnicode(_) => "mluc",
-            Self::ParsingError(pe) => "ERROR",
+            Self::ParsingError(_pe) => "ERROR",
             Self::Unknown => "unknown",
         }
     }

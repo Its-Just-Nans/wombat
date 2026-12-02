@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use crate::windows::DataView;
 
 /// Display setting
+#[allow(clippy::struct_excessive_bools)]
 #[derive(serde::Deserialize, serde::Serialize, Debug)]
 pub(crate) struct DisplaySettings {
     /// Least Significant Bit

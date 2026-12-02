@@ -291,6 +291,7 @@ fn find_byte_ranges(input: &[u8]) -> Vec<[u64; 4]> {
     ranges
 }
 
+/// Pdf signature data
 #[derive(Debug)]
 pub(crate) struct PdfSignaturesData {
     /// bytes ranges

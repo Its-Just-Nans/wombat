@@ -8,7 +8,9 @@ use std::{fmt::Display, ops::RangeInclusive};
 /// Parsing error
 #[derive(Debug)]
 pub(crate) struct ParsingError {
+    /// text of error
     pub(crate) text: &'static str,
+    /// position of error
     pub(crate) pos: usize,
 }
 
@@ -32,6 +34,7 @@ pub(crate) struct Stream<'a> {
     pub bytes: &'a [u8],
     /// end index
     pub end: usize,
+    /// TODO
     pub length_headers: Vec<usize>,
     /// current position
     pub pos: usize,
@@ -67,6 +70,7 @@ impl<'a> Stream<'a> {
     //     &self.bytes[self.start..self.end]
     // }
 
+    /// Get a u8
     pub fn octet(&mut self) -> Option<u8> {
         if self.pos >= self.end {
             return None;
@@ -87,16 +91,18 @@ impl<'a> Stream<'a> {
         Some(value)
     }
 
+    /// TODO
     pub fn uint(&mut self, n: usize) -> Option<u32> {
         let mut ret = 0u32;
 
         for _ in 0..n {
-            ret = (ret << 8) | self.octet()? as u32;
+            ret = (ret << 8) | u32::from(self.octet()?);
         }
 
         Some(ret)
     }
 
+    /// Advance stream
     pub fn advance_by(&mut self, len: usize) -> Result<(), ParsingError> {
         if self.pos >= self.end {
             return Err(ParsingError::new(
@@ -108,6 +114,7 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 
+    /// Get a string from the bytes
     pub fn utf8(&mut self, n: usize) -> Option<String> {
         let mut bytes = Vec::with_capacity(n);
 
@@ -118,7 +125,7 @@ impl<'a> Stream<'a> {
         String::from_utf8(bytes).ok()
     }
 
-    // RFC 4880 4.2.2, 5.2.3.1
+    /// RFC 4880 4.2.2, 5.2.3.1
     pub fn variable_length_length(
         &mut self,
         support_partial: bool,
@@ -252,6 +259,7 @@ impl<'a> Stream<'a> {
         Ok(bytes)
     }
 
+    /// Read bytes until delimiter
     pub fn read_bytes_until_byte(&mut self, delimiter: u8) -> Result<Vec<u8>, ParsingError> {
         let remaining = &self.bytes[self.pos..self.end];
 
@@ -268,6 +276,7 @@ impl<'a> Stream<'a> {
     }
 }
 
+/// Define a new type
 macro_rules! define_newtypes {
     ($($name:ident($inner:ty)),* $(,)?) => {
         $(

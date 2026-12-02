@@ -28,6 +28,7 @@ pub(crate) fn decode_gzip(buffer: &[u8]) -> Result<Document, String> {
     }
 }
 
+/// decode bzip2
 pub(crate) fn decode_bzip2(buffer: &[u8]) -> Result<Document, String> {
     use bzip2::read::BzDecoder;
     use std::io::Read;
