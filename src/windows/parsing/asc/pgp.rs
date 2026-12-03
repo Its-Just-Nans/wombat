@@ -1,4 +1,6 @@
-//! PGP
+//! PGP - Pretty Good Privacy
+//! <https://www.rfc-editor.org/info/rfc1991/> - PGP Message Exchange Formats
+//! <https://www.rfc-editor.org/info/rfc2440/> - `OpenPGP` Message Format
 //! <https://www.rfc-editor.org/info/rfc4880/> - `OpenPGP` Message Format
 //! <https://www.rfc-editor.org/info/rfc5581/> - The Camellia Cipher in `OpenPGP`
 //! <https://www.rfc-editor.org/info/rfc9580/> - `OpenPGP`
