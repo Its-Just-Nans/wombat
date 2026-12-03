@@ -51,56 +51,6 @@ impl<'a> Stream<'a> {
             pos: 0,
         }
     }
-    // /// New a stream
-    // pub fn new(bytes: &'a [u8], _start: usize, end: usize) -> Self {
-    //     Self {
-    //         bytes,
-    //         // start,
-    //         end,
-    //         length_headers: Vec::new(),
-    //         pos: 0,
-    //     }
-    // }
-    //
-    // pub fn remaining(&self) -> usize {
-    //     self.end.saturating_sub(self.pos)
-    // }
-    //
-    // pub fn to_array(&self) -> &[u8] {
-    //     &self.bytes[self.start..self.end]
-    // }
-
-    /// Get a u8
-    pub fn octet(&mut self) -> Option<u8> {
-        if self.pos >= self.end {
-            return None;
-        }
-
-        while self.length_headers.first() == Some(&self.pos) {
-            self.pos += 1;
-            self.length_headers.remove(0);
-        }
-
-        if self.pos >= self.end {
-            return None;
-        }
-
-        let value = self.bytes[self.pos];
-        self.pos += 1;
-
-        Some(value)
-    }
-
-    // /// TODO
-    // pub fn uint(&mut self, n: usize) -> Option<u32> {
-    //     let mut ret = 0u32;
-    //
-    //     for _ in 0..n {
-    //         ret = (ret << 8) | u32::from(self.octet()?);
-    //     }
-    //
-    //     Some(ret)
-    // }
 
     /// Advance stream
     pub fn advance_by(&mut self, len: usize) -> Result<(), ParsingError> {

@@ -863,9 +863,7 @@ impl PublicKeyPacket {
                 None
             };
             let pos = stream.pos;
-            let algorithm = stream
-                .octet()
-                .ok_or_else(|| ParsingError::new("Cannot get algo", stream.pos))?;
+            let algorithm = stream.read::<u8>()?;
             let octet_count = if version.value == 6 {
                 Some(stream.read_be::<u32>()?)
             } else {
@@ -946,12 +944,10 @@ impl PublicKeyEncryptedSessionKey {
             recipient_anonymous,
             key_id,
         ) = if version.value == 6 {
-            let recipient_field_length = stream
-                .octet()
-                .ok_or_else(|| ParsingError::new("Cannot get recipient field len", stream.pos))?;
+            let recipient_field_length = stream.read::<u8>()?;
             let (recipient_key_version, recipient_key_fingerprint, recipient_anonymous) =
                 if recipient_field_length > 0 {
-                    let recipient_key_version = stream.octet();
+                    let recipient_key_version = Some(stream.read::<u8>()?);
                     let recipient_key_fingerprint = Some(StartAndSize::new(stream.pos, 1));
                     (recipient_key_version, recipient_key_fingerprint, None)
                 } else {
@@ -971,9 +967,7 @@ impl PublicKeyEncryptedSessionKey {
             return Err(ParsingError::new("Unsupported version", stream.pos));
         };
         let pos = stream.pos;
-        let public_key_algorithm = stream
-            .octet()
-            .ok_or_else(|| ParsingError::new("Cannot get public key algorithm", stream.pos))?;
+        let public_key_algorithm = stream.read::<u8>()?;
         let public_key_algorithm =
             PublicKeyValue::try_parse_from_code(public_key_algorithm, StartAndSize::new(pos, 1))?;
         let mut length: StartAndValue<U16Be> = StartAndValue::try_parse(stream)?;
