@@ -1,6 +1,6 @@
 //! PGP
 
-use std::ops::RangeInclusive;
+use std::{fmt::Display, ops::RangeInclusive};
 
 use bladvak::{
     ErrorManager,
@@ -9,7 +9,7 @@ use bladvak::{
 use time::OffsetDateTime;
 
 use crate::windows::parsing::utils::{
-    ParsingError, StartAndSize, StartAndValue, U16Be, define_type,
+    ParsingError, ReadFrom, StartAndSize, StartAndValue, U16Be, define_type,
 };
 use crate::{document::Document, windows::parsing::utils::Stream};
 
@@ -28,7 +28,7 @@ impl PgpRawData {
         let mut packets = Vec::new();
 
         while stream.pos < stream.end {
-            packets.push(Packet::new(&mut stream)?);
+            packets.push(Packet::read_from(&mut stream)?);
         }
         Ok(Self { inner: packets })
     }
@@ -139,58 +139,19 @@ impl Timestamp {
     }
 }
 
-/// Packet
-#[derive(Debug)]
-pub struct Packet {
-    /// start
-    start: usize,
-    /// end
-    end: usize,
-    /// tag
-    tag: u8,
-    /// length
-    length: usize,
-    /// number of bytes for the length
-    length_size: usize,
-    /// actual packet
-    inner: InnerPacket,
-}
-
-impl Packet {
-    /// New packet
-    pub fn new(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
+impl ReadFrom for Packet {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
         let start = stream.pos;
-        let octet = stream
-            .octet()
-            .ok_or_else(|| ParsingError::new("Cannot get packet type", stream.pos))?;
-        if (octet & 0x80) != 0x80 {
-            return Err(ParsingError::new("Invalid packet format", stream.pos));
+        let raw_tag = stream.read::<u8>()?;
+        // 0b10000000 is 0x80
+        if raw_tag & 0x80 != 0x80 {
+            return Err(ParsingError::new("Invalid packet Id", stream.pos))?;
         }
-        let (tag, length, length_size) = if octet & 0x40 == 0x40 {
-            // new header
-            let (length, length_size) = stream
-                .variable_length_length(true, false)
-                .ok_or_else(|| ParsingError::new("Cannot get len", stream.pos))?;
-            (octet & 0x3f, length, length_size)
-        } else {
-            // old header
-            let size = octet & 0x3;
-            let tag = (octet & 0x3c) >> 2;
-            let (length, length_size) = match size {
-                2 => (stream.read_be::<u32>()? as usize, 4),
-                1 => (stream.read_be::<u16>()? as usize, 2),
-                0 => (
-                    stream
-                        .octet()
-                        .ok_or_else(|| ParsingError::new("Cannot get len", stream.pos))?
-                        as usize,
-                    1,
-                ),
-                _ => (0, 0),
-            };
-            (tag, length, length_size)
-        };
-        let inner = InnerPacket::parse_from_tag(stream, tag, length)?;
+        let tag_id = PacketTagValue::tag_id(raw_tag);
+        let tag = PacketTagValue::try_parse_from_code(tag_id, StartAndSize::new(start, 1))?;
+        let (length, length_size) = PacketTagValue::length(stream, raw_tag)?;
+        let inner =
+            PacketTag::try_parse_from_code(stream, tag_id, StartAndSize::new(stream.pos, length))?;
         let end = start + length_size + length; //stream.pos;
         stream.pos = end + 1;
         Ok(Self {
@@ -202,6 +163,130 @@ impl Packet {
             inner,
         })
     }
+}
+
+impl PacketTagValue {
+    /// `0b11zz_zzzz` is new format
+    /// `0b10zz_zzzz` is old format
+    /// `0b0100_0000` is 0x40
+    fn is_new_header(v: u8) -> bool {
+        v & 0x40 == 0x40
+    }
+
+    /// Get the tag id
+    fn tag_id(v: u8) -> u8 {
+        // x: type
+        // y: size of the length field
+        if Self::is_new_header(v) {
+            // Byte is 0b11xx_xxxx
+            // 0x3F is 0b0011_1111
+            v & 0x3F
+        } else {
+            // This cipher type byte: 10xxxxyy
+            // 0x3c is 0b00111100
+            // 0x03 is 0b0000_0011
+            (v & 0x3C) >> 2
+        }
+    }
+
+    /// parse the length
+    fn length(stream: &mut Stream<'_>, v: u8) -> Result<(usize, usize), ParsingError> {
+        // x: type
+        // y: size of the length field
+        if Self::is_new_header(v) {
+            let (length, length_size) = variable_length_length(stream, true)?;
+            Ok((length, length_size))
+        } else {
+            // This cipher type byte: 10xxxxyy
+            // 0x03 is 0b0000_0011
+            let size = v & 0x03;
+            let (length, length_size) = match size {
+                0 => (stream.read::<u8>()? as usize, 1),
+                1 => (stream.read_be::<u16>()? as usize, 2),
+                2 => (stream.read_be::<u32>()? as usize, 4),
+                _ => {
+                    return Err(ParsingError::new(
+                        "The packet is of indeterminate length",
+                        stream.pos,
+                    ));
+                }
+            };
+            Ok((length, length_size))
+        }
+    }
+}
+
+/// RFC 4880 4.2.2, 5.2.3.1
+pub(crate) fn variable_length_length(
+    stream: &mut Stream<'_>,
+    support_partial: bool,
+) -> Result<(usize, usize), ParsingError> {
+    let mut count = 0_usize;
+    let mut length = stream.read::<u8>()? as usize;
+    count += 1;
+
+    if length < 192 {
+        return Ok((length, count));
+    }
+
+    if length < if support_partial { 224 } else { 255 } {
+        length = ((length - 192) << 8) + stream.read::<u8>()? as usize + 192;
+        count += 1;
+        return Ok((length, count));
+    }
+
+    // Partial lengths
+    if length < 255 {
+        let next = 1usize << (length & 0x1f);
+        let current_pos = stream.pos;
+
+        stream.pos = stream
+            .pos
+            .checked_add(next + 1)
+            .ok_or_else(|| ParsingError::new("Cannot add pos", stream.pos))?;
+
+        let (next_jump, new_count) = variable_length_length(stream, support_partial)?;
+        count += new_count;
+
+        stream.pos = current_pos;
+
+        return Ok((next + next_jump, count));
+    }
+
+    let a = stream.read_be::<u32>()?;
+    length = a as usize;
+    count += 1;
+
+    Ok((length, count))
+}
+
+impl Display for PacketTagValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "0x{:02X} (0x{:02X}) - {}",
+            self.value,
+            Self::tag_id(self.value),
+            self.name()
+        )
+    }
+}
+
+/// Packet
+#[derive(Debug)]
+pub struct Packet {
+    /// start
+    start: usize,
+    /// end
+    end: usize,
+    /// tag
+    tag: PacketTagValue,
+    /// length
+    length: usize,
+    /// number of bytes for the length
+    length_size: usize,
+    /// actual packet
+    inner: PacketTag,
 }
 
 macro_rules! lookup_fn {
@@ -507,6 +592,109 @@ lookup_fn!(revocation_reason_to_text, u8, {
 });
 
 define_type! {
+    PacketTag: u8 {
+        0 = Reserved {
+            name = "Reserved - a packet tag MUST NOT have this value"
+        }
+        1 = PublicKey {
+            name = "Public Key Encrypted Session Key Packet",
+            inner = PublicKeyEncryptedSessionKey
+        }
+        2 = SignaturePacket {
+            name = "Signature Packet"
+        }
+        3 = SymmetricKey {
+            name = "Symmetric-Key Encrypted Session Key Packet"
+        }
+        4 = OnePassSignature {
+            name = "One-Pass Signature Packet"
+        }
+        5 = SecretKeyPacket {
+            name = "Secret Key Packet"
+        }
+        6 = PublicKeyPacket {
+            name = "Public Key Packet",
+            inner = PublicKeyPacket
+        }
+        7 = SecretSubketPacket {
+            name = "Secret Subkey Packet"
+        }
+        8 = CompressedDataPacket {
+            name = "Compressed Data Packet"
+        }
+        9 = SymmetricallyEncryptedDataPacket {
+            name = "Symmetrically Encrypted Data Packet"
+        }
+        10 = MarkerPacket {
+            name = "Marker Packet"
+        }
+        11 = LiteralDataPacket {
+            name = "Literal Data Packet"
+        }
+        12 = TrustPacket {
+            name = "Trust Packet"
+        }
+        13 = UserIdPacket {
+            name = "User ID Packet",
+            inner = UserIdPacket
+        }
+        14 = PublicSubkeyPacket {
+            name = "Public Subkey Packet",
+            inner = PublicKeyPacket
+        }
+        17 = UserAttributePacket {
+            name = "User Attribute Packet"
+        }
+        18 = SymmetricEncryptedIntegrity {
+            name = "Sym. Encrypted and Integrity Protected Data Packet"
+        }
+        19 = ReservedFormerlyModif {
+            name = "Reserved (formerly Modification Detection Code Packet)"
+        }
+        20 = Reserved22 {
+            name = "Reserved"
+        }
+        21 = PaddingPacket {
+            name = "Padding Packet"
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct UserIdPacket {
+    /// position
+    pos: usize,
+    /// value
+    value: String,
+}
+
+impl UserIdPacket {
+    /// Try to parse
+    fn try_parse(stream: &mut Stream<'_>, pl: &StartAndSize) -> Result<Self, ParsingError> {
+        let start_pos = stream.pos;
+        let user_id = stream.utf8(pl.len)?;
+        Ok(Self {
+            pos: start_pos,
+            value: user_id,
+        })
+    }
+
+    /// ui
+    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
+        let mut range = None;
+        ui.horizontal(|ui| {
+            ui.label("userId");
+            ui.label(&self.value);
+            if ui.button("Show").clicked() {
+                let end = self.pos.saturating_add(self.value.len()).saturating_sub(1);
+                range = Some(self.pos..=end);
+            }
+        });
+        range
+    }
+}
+
+define_type! {
     PublicKey: u8 {
         0 = Reserved {
             name = "Reserved"
@@ -609,7 +797,7 @@ pub(crate) struct RsaKey {
 
 impl RsaKey {
     /// Try to parse
-    fn try_parse(s: &mut Stream<'_>) -> Result<Self, ParsingError> {
+    fn try_parse(s: &mut Stream<'_>, _pl: &StartAndSize) -> Result<Self, ParsingError> {
         let n_pos = s.pos;
         let n_size = s.read_be::<u16>()?;
         let n_size = ((n_size + 7) as f32 / 8.0).floor() as usize;
@@ -665,7 +853,7 @@ pub(crate) struct PublicKeyPacket {
 
 impl PublicKeyPacket {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>, _len: usize) -> Result<Self, ParsingError> {
+    fn try_parse(stream: &mut Stream<'_>, _pl: &StartAndSize) -> Result<Self, ParsingError> {
         let version = StartAndValue::try_parse(stream)?;
         if version.value == 6 || version.value == 4 || version.value == 3 {
             let created_at = Timestamp::try_parse(stream)?;
@@ -749,7 +937,7 @@ pub(crate) struct PublicKeyEncryptedSessionKey {
 
 impl PublicKeyEncryptedSessionKey {
     /// try to parse
-    fn try_parse(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
+    fn try_parse(stream: &mut Stream<'_>, _pl: &StartAndSize) -> Result<Self, ParsingError> {
         let version = StartAndValue::try_parse(stream)?;
         let (
             recipient_field_length,
@@ -864,141 +1052,6 @@ impl PublicKeyEncryptedSessionKey {
                 range = Some(e);
             }
         });
-        range
-    }
-}
-
-#[derive(Debug)]
-#[allow(clippy::missing_docs_in_private_items)]
-pub(crate) enum InnerPacket {
-    ReservedReally,
-    PublicKeyEncryptedSessionKeyPacket(PublicKeyEncryptedSessionKey),
-    SignaturePacket,
-    SymmetricKeyEncryptedSessionKeyPacket,
-    OnePassSignaturePacket,
-    SecretKeyPacket,
-    PublicKeyPacket(PublicKeyPacket),
-    SecretSubKeyPacket,
-    CompressedDataPacket,
-    SymmetricallyEncryptedDataPacket,
-    MarkerParket,
-    LiteralDataPacket,
-    TrustPacket,
-    UserIdPacket((usize, String)),
-    PublicSubkeyPacket(PublicKeyPacket),
-    UserAttributePacket,
-    SymEncryptedIntegrityProtectedDataPacket,
-    ReservedModif,
-    Reserved,
-    PaddingPacket,
-    UnknownPacket,
-}
-
-impl InnerPacket {
-    /// parse from tag id
-    fn parse_from_tag(
-        stream: &mut Stream<'_>,
-        tag: u8,
-        length: usize,
-    ) -> Result<Self, ParsingError> {
-        let start_pos = stream.pos;
-        let res = match tag {
-            0 => Self::ReservedReally,
-            1 => Self::PublicKeyEncryptedSessionKeyPacket(PublicKeyEncryptedSessionKey::try_parse(
-                stream,
-            )?),
-            2 => Self::SignaturePacket,
-            3 => Self::SymmetricKeyEncryptedSessionKeyPacket,
-            4 => Self::OnePassSignaturePacket,
-            5 => Self::SecretKeyPacket,
-            6 => Self::PublicKeyPacket(PublicKeyPacket::try_parse(stream, length)?),
-            7 => Self::SecretSubKeyPacket,
-            8 => Self::CompressedDataPacket,
-            9 => Self::SymmetricallyEncryptedDataPacket,
-            10 => Self::MarkerParket,
-            11 => Self::LiteralDataPacket,
-            12 => Self::TrustPacket,
-            13 => {
-                let user_id = stream
-                    .utf8(length)
-                    .ok_or_else(|| ParsingError::new("Cannot get string of userId", stream.pos))?;
-                Self::UserIdPacket((start_pos, user_id))
-            }
-            14 => Self::PublicSubkeyPacket(PublicKeyPacket::try_parse(stream, length)?),
-            17 => Self::UserAttributePacket,
-            18 => Self::SymEncryptedIntegrityProtectedDataPacket,
-            19 => Self::ReservedModif,
-            20 => Self::Reserved,
-            21 => Self::PaddingPacket,
-            _ => Self::UnknownPacket,
-        };
-        Ok(res)
-    }
-
-    /// Get the name
-    fn name(&self) -> &str {
-        match self {
-            Self::ReservedReally => "Reserved - a packet tag MUST NOT have this value",
-            Self::PublicKeyEncryptedSessionKeyPacket(_) => {
-                "Public Key Encrypted Session Key Packet"
-            }
-            Self::SignaturePacket => "Signature Packet",
-            Self::SymmetricKeyEncryptedSessionKeyPacket => {
-                "Symmetric-Key Encrypted Session Key Packet"
-            }
-            Self::OnePassSignaturePacket => "One-Pass Signature Packet",
-            Self::SecretKeyPacket => "Secret Key Packet",
-            Self::PublicKeyPacket(_) => "Public Key Packet",
-            Self::SecretSubKeyPacket => "Secret Subkey Packet",
-            Self::CompressedDataPacket => "Compressed Data Packet",
-            Self::SymmetricallyEncryptedDataPacket => "Symmetrically Encrypted Data Packet",
-            Self::MarkerParket => "Marker Packet",
-            Self::LiteralDataPacket => "Literal Data Packet",
-            Self::TrustPacket => "Trust Packet",
-            Self::UserIdPacket(_) => "User ID Packet",
-            Self::PublicSubkeyPacket(_) => "Public Subkey Packet",
-            Self::UserAttributePacket => "User Attribute Packet",
-            Self::SymEncryptedIntegrityProtectedDataPacket => {
-                "Sym. Encrypted and Integrity Protected Data Packet"
-            }
-            Self::ReservedModif => "Reserved (formerly Modification Detection Code Packet)",
-            Self::Reserved => "Reserved",
-            Self::PaddingPacket => "Padding Packet",
-            Self::UnknownPacket => "Unknown packet",
-        }
-    }
-
-    /// Show ui
-    fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
-        let mut range = None;
-        match self {
-            Self::PublicKeyPacket(public_key) | Self::PublicSubkeyPacket(public_key) => {
-                if let Some(r) = public_key.ui(ui) {
-                    range = Some(r);
-                }
-            }
-            Self::UserIdPacket((pos, user_id)) => {
-                ui.horizontal(|ui| {
-                    ui.label("userId");
-                    ui.label(user_id);
-                    if ui.button("Show").clicked() {
-                        let end = pos.saturating_add(user_id.len()).saturating_sub(1);
-                        range = Some(*pos..=end);
-                    }
-                });
-            }
-            Self::UnknownPacket => {
-                ui.label("Unknown packet");
-            }
-            Self::PublicKeyEncryptedSessionKeyPacket(d) => {
-                if let Some(r) = d.ui(ui) {
-                    range = Some(r);
-                }
-            }
-            _ => {
-                ui.label("TODO");
-            }
-        }
         range
     }
 }

@@ -91,16 +91,16 @@ impl<'a> Stream<'a> {
         Some(value)
     }
 
-    /// TODO
-    pub fn uint(&mut self, n: usize) -> Option<u32> {
-        let mut ret = 0u32;
-
-        for _ in 0..n {
-            ret = (ret << 8) | u32::from(self.octet()?);
-        }
-
-        Some(ret)
-    }
+    // /// TODO
+    // pub fn uint(&mut self, n: usize) -> Option<u32> {
+    //     let mut ret = 0u32;
+    //
+    //     for _ in 0..n {
+    //         ret = (ret << 8) | u32::from(self.octet()?);
+    //     }
+    //
+    //     Some(ret)
+    // }
 
     /// Advance stream
     pub fn advance_by(&mut self, len: usize) -> Result<(), ParsingError> {
@@ -115,72 +115,15 @@ impl<'a> Stream<'a> {
     }
 
     /// Get a string from the bytes
-    pub fn utf8(&mut self, n: usize) -> Option<String> {
+    pub fn utf8(&mut self, n: usize) -> Result<String, ParsingError> {
         let mut bytes = Vec::with_capacity(n);
 
         for _ in 0..n {
-            bytes.push(self.octet()?);
+            bytes.push(self.read::<u8>()?);
         }
 
-        String::from_utf8(bytes).ok()
-    }
-
-    /// RFC 4880 4.2.2, 5.2.3.1
-    pub fn variable_length_length(
-        &mut self,
-        support_partial: bool,
-        mark: bool,
-    ) -> Option<(usize, usize)> {
-        let mut count = 0;
-        let mut length = self.octet()? as usize;
-        count += 1;
-
-        if mark {
-            self.length_headers.push(self.pos - 1);
-        }
-
-        if length < 192 {
-            return Some((length, count));
-        }
-
-        if length < if support_partial { 224 } else { 255 } {
-            length = ((length - 192) << 8) + self.octet()? as usize + 192;
-            count += 1;
-
-            if mark {
-                self.length_headers.push(self.pos - 1);
-            }
-
-            return Some((length, count));
-        }
-
-        // Partial lengths
-        if length < 255 {
-            let next = 1usize << (length & 0x1f);
-            let current_pos = self.pos;
-
-            self.pos = self.pos.checked_add(next + 1)?;
-
-            let (next_jump, new_count) = self.variable_length_length(support_partial, true)?;
-            count += new_count;
-
-            self.pos = current_pos;
-
-            return Some((next + next_jump, count));
-        }
-
-        let a = self.uint(4)?;
-        length = a as usize;
-        count += 1;
-
-        if mark {
-            self.length_headers.push(self.pos - 1);
-            self.length_headers.push(self.pos - 2);
-            self.length_headers.push(self.pos - 3);
-            self.length_headers.push(self.pos - 4);
-        }
-
-        Some((length, count))
+        String::from_utf8(bytes)
+            .map_err(|_e| ParsingError::new("Failed to paser UTF8 string", self.pos))
     }
 
     // pub fn sub_parse<F>(&mut self, n: usize, f: F) -> bool
@@ -556,14 +499,16 @@ macro_rules! define_type {
             )*
         }
     ) => {
-        #[derive(Debug)]
-        pub enum InnerType {
-            $(
-                $variant $(($inner))?,
-            )*
-        }
-
         paste::paste! {
+            #[derive(Debug)]
+            #[allow(clippy::missing_docs_in_private_items)]
+            pub enum [<$type_name InnerType>] {
+                $(
+                    #[doc = $name]
+                    $variant $(($inner))?,
+                )*
+            }
+
             #[derive(Debug)]
             pub struct [<$type_name Value>] {
                 pos: StartAndSize,
@@ -593,7 +538,7 @@ macro_rules! define_type {
                                 })
                             }
                         )*
-                        _ => Err(ParsingError::new("Unknown type code".into(), 0)),
+                        _ => Err(ParsingError::new("Unknown type code for inner value".into(), 0)),
                     }
                 }
                 fn ui(&self, ui: &mut egui::Ui) -> Option<RangeInclusive<usize>> {
@@ -608,19 +553,18 @@ macro_rules! define_type {
                     range
                 }
             }
-        }
+            #[derive(Debug)]
+            pub struct $type_name {
+                pub pos: StartAndSize,
+                pub inner: [<$type_name InnerType>],
+            }
 
-        #[derive(Debug)]
-        pub struct $type_name {
-            pub pos: StartAndSize,
-            pub inner: InnerType,
-        }
 
         impl $type_name {
             pub fn name(&self) -> &'static str {
                 match &self.inner {
                     $(
-                         define_type!(@pattern $variant $(, $inner)? ) => $name,
+                        [<$type_name InnerType>]::$variant { .. } => $name,
                     )*
                 }
             }
@@ -633,11 +577,12 @@ macro_rules! define_type {
                 match code {
                     $(
                         $value => {
+                            let inner =[<$type_name InnerType>]::$variant $(
+                                (<$inner>::try_parse(stream, &pl)?)
+                            )?;
                             Ok(Self {
                                 pos: pl,
-                                inner: InnerType::$variant $(
-                                    (<$inner>::try_parse(stream)?)
-                                )?,
+                                inner,
                             })
                         }
                     )*
@@ -645,30 +590,10 @@ macro_rules! define_type {
                 }
             }
 
-            // pub fn try_parse(
-            //     reader: &mut Stream<'_>,
-            // ) -> Result<Self, Box<dyn std::error::Error>> {
-            //     let (pos, code) = reader.read::<$repr>()?;
-            //
-            //     match code {
-            //         $(
-            //             $value => {
-            //                 Ok(Self {
-            //                     pos,
-            //                     inner: InnerType::$variant $(
-            //                         (<$inner>::try_parse(reader)?)
-            //                     )?,
-            //                 })
-            //             }
-            //         )*
-            //         _ => Err("Unknown type code".into()),
-            //     }
-            // }
-            //
             pub fn repr(&self) -> $repr {
                 match &self.inner {
                     $(
-                         define_type!(@pattern $variant $(, $inner)? ) => $value,
+                        [<$type_name InnerType>]::$variant { .. } => $value,
                     )*
                 }
             }
@@ -691,7 +616,7 @@ macro_rules! define_type {
                 let mut range = None;
                 match &self.inner {
                     $(
-                        InnerType::$variant $( (__with_inner!($inner, inner)) )? => {
+                         [<$type_name InnerType>]::$variant $( (__with_inner!($inner, inner)) )? => {
                             // Only emitted when `inner = ...` was given
                             $( if let Some(r) = __with_inner!($inner, inner).ui(ui) {
                                 range = Some(r);
@@ -702,14 +627,7 @@ macro_rules! define_type {
                 range
             }
         }
-    };
-
-   (@pattern $variant:ident, $inner:ty) => {
-        InnerType::$variant(_)
-    };
-
-    (@pattern $variant:ident) => {
-        InnerType::$variant
+        }
     };
 }
 pub(crate) use define_type;
