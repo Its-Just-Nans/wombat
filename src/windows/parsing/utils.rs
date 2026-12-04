@@ -437,6 +437,18 @@ macro_rules! __with_inner {
 
 pub(crate) use __with_inner;
 
+/// Unknown arm
+macro_rules! __unknown_arm {
+    ($type:ident, $code:ident, $stream:ident, $pl:ident, $unknown:ident) => {{
+        let inner = $type::$unknown($code);
+        Ok(Self { pos: $pl, inner })
+    }};
+    ($type:ident, $code:ident, $stream:ident, $pl:ident) => {
+        Err(ParsingError::new("Unknown type code", $stream.pos))
+    };
+}
+pub(crate) use __unknown_arm;
+
 /// Define a type and the methods
 macro_rules! define_type {
     (
@@ -447,6 +459,11 @@ macro_rules! define_type {
                     $(, inner = $inner:ty)?
                 }
             )*
+            $(
+                _ = $unknown:ident {
+                    name = $unknown_name:literal
+                }
+            )?
         }
     ) => {
         paste::paste! {
@@ -457,6 +474,10 @@ macro_rules! define_type {
                     #[doc = $name]
                     $variant $(($inner))?,
                 )*
+                $(
+                    #[doc = $unknown_name]
+                    $unknown($repr),
+                )?
             }
 
             #[derive(Debug)]
@@ -516,6 +537,9 @@ macro_rules! define_type {
                     $(
                         [<$type_name InnerType>]::$variant { .. } => $name,
                     )*
+                    $(
+                        [<$type_name InnerType>]::$unknown(_)  => "Unknown",
+                    )?
                 }
             }
 
@@ -524,6 +548,7 @@ macro_rules! define_type {
                 code: $repr,
                 pl: StartAndSize,
             ) -> Result<Self, ParsingError> {
+                use crate::windows::parsing::utils::__unknown_arm;
                 match code {
                     $(
                         $value => {
@@ -536,7 +561,9 @@ macro_rules! define_type {
                             })
                         }
                     )*
-                    _ => Err(ParsingError::new("Unknown type code", stream.pos)),
+                    _ => {
+                        __unknown_arm!([<$type_name InnerType>], code, stream, pl $(, $unknown)?)
+                    }
                 }
             }
 
@@ -545,6 +572,9 @@ macro_rules! define_type {
                     $(
                         [<$type_name InnerType>]::$variant { .. } => $value,
                     )*
+                    $(
+                        [<$type_name InnerType>]::$unknown(v) => *v,
+                    )?
                 }
             }
 
@@ -573,6 +603,13 @@ macro_rules! define_type {
                             })?
                         }
                     )*
+                    $(
+                         [<$type_name InnerType>]::$unknown(inner) => {
+                            // Only emitted when `inner = ...` was given
+                            ui.label(inner.to_string());
+                        }
+
+                    )?
                 }
                 range
             }

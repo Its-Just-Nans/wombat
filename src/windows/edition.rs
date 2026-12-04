@@ -4,16 +4,17 @@ use std::sync::Arc;
 
 use bladvak::{ErrorManager, eframe::egui};
 
-use crate::WombatApp;
+use crate::{WombatApp, windows::importer::parse_hex_string};
 
 /// Edition data
 #[derive(serde::Deserialize, serde::Serialize, Debug)]
 pub(crate) struct Edition {
     /// is open
     pub(crate) is_open: bool,
-
     /// char to remove
     char_to_remove: u8,
+    /// char to edit
+    char_to_edit: (String, Vec<u8>),
 }
 
 impl Edition {
@@ -22,12 +23,14 @@ impl Edition {
         Self {
             is_open: false,
             char_to_remove: 0,
+            char_to_edit: (String::new(), Vec::new()),
         }
     }
 
     /// reset data
     pub(crate) fn reset(&mut self) {
         self.char_to_remove = 0;
+        // self.char_to_edit.0.clear();
     }
 }
 
@@ -46,6 +49,7 @@ impl WombatApp {
         let binary_data = &mut document.binary_file;
         let selection_range = document.selection.range;
         let mut should_stale = false;
+        let mut should_stale_selection = false;
         ui.horizontal(|ui| {
             ui.label("Remove byte");
             ui.add(
@@ -77,12 +81,75 @@ impl WombatApp {
                     !(in_selection && x == edition.char_to_remove)
                 });
                 should_stale = true;
+                should_stale_selection = true;
             } else {
                 error_manager.add_error("Cannot mutate the file");
             }
         }
+
+        if let Some(r) = selection_range {
+            ui.horizontal(|ui| {
+                ui.label("Edit byte(s)");
+                ui.text_edit_singleline(&mut edition.char_to_edit.0);
+                if let Ok(res) = parse_hex_string(&edition.char_to_edit.0) {
+                    edition.char_to_edit.1 = res;
+                }
+            });
+            egui::Grid::new("tag_table_content")
+                .striped(true)
+                .num_columns(2)
+                .show(ui, |ui| {
+                    let selection_pretty = binary_data
+                        .get(r.0..=r.1)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|one_u8| format!("0x{one_u8:02X}"))
+                        .collect::<Vec<String>>()
+                        .join(",");
+                    ui.label("Selection is");
+                    ui.monospace(format!("[{selection_pretty}]"));
+                    ui.end_row();
+                    if edition.char_to_edit.1.is_empty() {
+                        ui.label("Replacement is");
+                        ui.monospace("empty");
+                        ui.end_row();
+                    } else {
+                        let needle_pretty = edition
+                            .char_to_edit
+                            .1
+                            .iter()
+                            .map(|one_u8| format!("0x{one_u8:02X}"))
+                            .collect::<Vec<String>>()
+                            .join(",");
+                        ui.label("Replacement is");
+                        ui.monospace(format!("[{needle_pretty}]"));
+                        ui.end_row();
+                        if ui.button("Edit").clicked() {
+                            if let Some(ve) = Arc::get_mut(binary_data) {
+                                // TODO handle if replacement is tinier than selection OR
+                                // replacement is bigger ?
+                                for (idx, idx_file) in (r.0..=r.1).enumerate() {
+                                    if ve.get(idx_file).is_some()
+                                        && edition.char_to_edit.1.get(idx).is_some()
+                                    {
+                                        ve[idx_file] = edition.char_to_edit.1[idx];
+                                    }
+                                }
+                                should_stale = true;
+                            } else {
+                                error_manager.add_error("Cannot edit the file");
+                            }
+                        }
+                    }
+                });
+        } else {
+            ui.label("To edit byte(s), you need to have a selection");
+        }
+
         if should_stale {
             document.stale();
+        }
+        if should_stale_selection {
             document.selection.reset();
         }
     }
