@@ -9,7 +9,8 @@ use std::{fmt::Display, ops::RangeInclusive};
 use bladvak::eframe::egui::{self, Id, collapsing_header::CollapsingState};
 
 use crate::windows::parsing::utils::{
-    LengthOf, ParsingError, ReadFrom, StartAndValue, Stream, U32Be, U64Be, parsed_struct,
+    LengthOf, ParsingError, ReadFrom, StartAndSize, StartAndValue, Stream, U32Be, U64Be,
+    define_type, parsed_struct,
 };
 
 #[derive(Debug)]
@@ -378,6 +379,45 @@ impl Display for IccVersion {
     }
 }
 
+define_type! {
+    RenderingIntent: u32 {
+        0 = Perceptual {
+            name = "Perceptual"
+        }
+        1 = PublicKey {
+            name = "Media-relative colorimetric"
+        }
+        2 = Saturation {
+            name = "Saturation"
+        }
+        3 = ICCAbsoluteColorimetric {
+            name = "ICC-absolute colorimetric"
+        }
+        _ = Unknown {
+            name = "Unknown"
+        }
+    }
+}
+
+impl LengthOf for RenderingIntent {
+    const SIZE: usize = std::mem::size_of::<u32>();
+}
+
+impl ReadFrom for RenderingIntent {
+    fn read_from(stream: &mut Stream<'_>) -> Result<Self, ParsingError> {
+        let pos = stream.pos;
+        let v = stream.read_be::<u32>()?;
+        let v = RenderingIntent::try_parse_from_code(stream, v, StartAndSize::new(pos, 4))?;
+        Ok(v)
+    }
+}
+
+impl Display for RenderingIntent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (0x{:02X})", self.name(), self.repr())
+    }
+}
+
 parsed_struct! {
     IccProfileHeader {
         field = size: U32Be
@@ -407,7 +447,7 @@ parsed_struct! {
         ui = ui_hex
 
         field = device_attributes: U64Be
-        field = rendering_intent: U32Be
+        field = rendering_intent: RenderingIntent
         field = xyz_nums: [u8; 12]
         ui = ui_hex
 
