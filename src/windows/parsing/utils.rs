@@ -73,7 +73,7 @@ impl<'a> Stream<'a> {
         }
 
         String::from_utf8(bytes)
-            .map_err(|_e| ParsingError::new("Failed to paser UTF8 string", self.pos))
+            .map_err(|_e| ParsingError::new("Failed to parse UTF8 string", self.pos))
     }
 
     // pub fn sub_parse<F>(&mut self, n: usize, f: F) -> bool

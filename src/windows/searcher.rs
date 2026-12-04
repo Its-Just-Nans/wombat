@@ -24,7 +24,7 @@ pub(crate) struct Searcher {
     pub(crate) is_open: bool,
 
     /// Search input
-    pub(crate) search: (String, Option<Vec<u8>>),
+    pub(crate) search: (String, Vec<u8>),
 
     /// search type
     pub(crate) search_type: SearchType,
@@ -43,8 +43,8 @@ impl Searcher {
     pub(crate) fn new() -> Self {
         Self {
             is_open: false,
-            search: (String::new(), None),
-            search_type: SearchType::Text,
+            search: (String::new(), Vec::new()),
+            search_type: SearchType::Hex,
             last_search_idx: None,
             search_error: None,
         }
@@ -53,9 +53,7 @@ impl Searcher {
     /// reset data
     pub(crate) fn reset(&mut self) {
         self.search.0.clear();
-        if let Some(needle_mut) = self.search.1.as_mut() {
-            needle_mut.clear();
-        }
+        self.search.1.clear();
         self.search_error = None;
     }
 
@@ -82,15 +80,20 @@ impl Searcher {
         } else {
             0
         };
-        self.search.1 = match self.search_type {
-            SearchType::Text => Some(self.search.0.as_bytes().to_vec()),
-            SearchType::Hex => parse_hex_string(&self.search.0).ok(),
-        };
+        match self.search_type {
+            SearchType::Text => {
+                self.search.1 = self.search.0.as_bytes().to_vec();
+            }
+            SearchType::Hex => {
+                if let Ok(v) = parse_hex_string(&self.search.0) {
+                    self.search.1 = v;
+                }
+            }
+        }
         if self.search.0.is_empty() {
             ui.label("Search is empty");
-        } else if let Some(needle) = &self.search.1
-            && !needle.is_empty()
-        {
+        } else if !self.search.1.is_empty() {
+            let needle = &self.search.1;
             let needle_pretty = needle
                 .iter()
                 .map(|one_u8| format!("0x{one_u8:02X}"))
